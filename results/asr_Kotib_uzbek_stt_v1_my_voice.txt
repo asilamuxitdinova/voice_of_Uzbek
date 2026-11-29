@@ -1,0 +1,36 @@
+model: Kotib/uzbek_stt_v1
+beams: 5
+folder: my_voice
+files: 7 (0 with reference .txt)
+speed: 28.7s for 83.0s of audio (real-time factor 0.35)
+
+Fill in MEANING OK for each file: yes = the request would still be understood correctly.
+
+FILE: audio_2026-11-27_13-06-57.ogg  (16.3s audio, 3.56s)
+HYP: assalomu alaykum, yaxshimisiz, sog'lig'ingiz yaxshimi, yaxshi yuribsizmi? charchamay. qiynalma, yaxshi yuribsizmi? nima gaplar o'zlaringizda, tinchlikmi?
+MEANING OK: __
+
+FILE: audio_2026-11-27_13-29-09.ogg  (12.4s audio, 2.27s)
+HYP: hozir qilayotgan ishlarim yaxshi ketyapti, keyin shu biroz bunaqa devonacha ishlar qilib, keyin nimalar qilib ishlasak agar yaxshi bo'ladi.
+MEANING OK: __
+
+FILE: audio_2026-11-27_14-02-31.ogg  (5.5s audio, 1.00s)
+HYP: mazza qildim, oylik qilishdami? sog' bo'ling bu yerda.
+MEANING OK: __
+
+FILE: audio_2026-11-27_14-02-35.ogg  (14.8s audio, 14.51s)
+HYP: yaxshi, rahmat akasizlar, yaxshi yuribmiz, sog' bo'lsin, sog' bo'linglar, sog' bo'linglar. aylanayapmiz, ko'ryapmiz, o'qishga boryapmiz. yuribmiz. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar. sog' bo'linglar.
+MEANING OK: __
+
+FILE: audio_2026-11-27_14-02-39.ogg  (3.7s audio, 0.98s)
+HYP: siz bilan turib, gaplashib, yurganlarimizni sog'lig'i.
+MEANING OK: __
+
+FILE: audio_2026-11-27_14-02-43.ogg  (11.1s audio, 2.05s)
+HYP: boraman, xudo xohlasa. borganda yana mazza qilib ishlaymiz. siz bilan mazza qilib gaplashib o'tirardim da. sog'inaman shu kunlarni.
+MEANING OK: __
+
+FILE: audio_2026-11-27_14-02-50.ogg  (19.1s audio, 4.34s)
+HYP: ha yo'q yo'q bo'ldi, sizlar anaqa, o'sha o'shanga anaqa bo'ldi da, xijolat bo'ldi. bir ikkalamizni o'rtamizda bo'lgani ham yaxshi, bir tomondan topilmagani ham xayrli bo'lgan. anaqa, shuncha berdingiz ku, qo'yavering, boshqa bolalardan so'rab o'tirmang.
+MEANING OK: __
+
