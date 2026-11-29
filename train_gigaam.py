@@ -43,6 +43,31 @@ def patch_fast_audio_loading():
     AudioDataset._load_audio = staticmethod(fast_load)
 
 
+def check_gpu_free(min_free_gb: float):
+    """Stop early (with the culprit's name) if another process holds most of the GPU, e.g. kronk."""
+    import subprocess
+
+    import torch
+
+    if not torch.cuda.is_available():
+        raise SystemExit("No CUDA GPU visible. Use --cpu only for tiny debug runs.")
+    free, total = (x / 1e9 for x in torch.cuda.mem_get_info())
+    print(f"GPU memory: {free:.1f} GB free of {total:.1f} GB", flush=True)
+    if free >= min_free_gb:
+        return
+    try:
+        users = subprocess.run(
+            ["nvidia-smi", "--query-compute-apps=pid,process_name,used_memory", "--format=csv,noheader"],
+            capture_output=True, text=True, timeout=20).stdout.strip()
+    except Exception:
+        users = "(could not run nvidia-smi)"
+    raise SystemExit(
+        f"Only {free:.1f} GB of GPU memory is free; fine-tuning GigaAM-large needs ~{min_free_gb:.0f} GB.\n"
+        f"Processes using the GPU (pid, name, memory):\n{users or '(none listed)'}\n"
+        "If one of them is kronk: stop it while training (tmux attach -t kronk, then Ctrl+C),\n"
+        "and start it again afterwards. Override this check with --min-gpu-free-gb 0.")
+
+
 def patch_validation_mode():
     """Validate under no_grad instead of torch.inference_mode.
 
@@ -83,6 +108,8 @@ def main():
     p.add_argument("--name", default=None, help="experiment name (default: built from settings)")
     p.add_argument("--resume", default=None, help="continue from a .ckpt")
     p.add_argument("--cpu", action="store_true", help="debug on CPU (tiny runs only)")
+    p.add_argument("--min-gpu-free-gb", type=float, default=18.0,
+                   help="refuse to start if less GPU memory is free (another process, e.g. kronk)")
     args, passthrough = p.parse_known_args()
     if passthrough and passthrough[0] == "--":
         passthrough = passthrough[1:]
@@ -97,6 +124,10 @@ def main():
 
     if args.trial:
         args.max_steps, args.val_every, args.val_batches = 100, 50, 20
+
+    if not args.cpu:
+        check_gpu_free(args.min_gpu_free_gb)
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")  # less fragmentation
 
     # Python 3.14 changed the Linux default for new processes from "fork" to "forkserver", which has
     # to pickle the dataset for each DataLoader worker - and GigaAM's dataset holds lambdas that

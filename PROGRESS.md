@@ -242,9 +242,45 @@ Scripts written and **tested end to end on CPU** with the 220M model (setup → 
 - **The official loader reads non-WAV files with one `ffmpeg` process per clip, every epoch**, which is too slow for ~400k clips. The launcher swaps in a direct `soundfile` FLAC reader.
 - **Crash after validation:** GigaAM's rotary-position buffer grows during validation under `torch.inference_mode`, and the next training step then fails (*"Inference tensors cannot be saved for backward"*). This could also have crashed a long GPU run at any validation check. The launcher runs validation with `inference_mode=False` (no_grad).
 - **The trainer's text cleaner keeps digits, but GigaAM's alphabet has none.** Numbers would silently vanish from targets, so prep converts them to words first.
+- **Python 3.14 DataLoader crash on the server** (`Can't pickle local object AudioDataset._make_encoder.<locals>.<lambda>`): 3.14 switched the Linux default from `fork` to `forkserver`, which pickles the dataset for each worker. The launcher sets `fork` again (fixed 2026-11-28; the CPU test had used `--workers 0`, so it missed this).
+- **Trial run OOM on the server (2026-11-28):** `CUDA out of memory` at the first optimizer step. **kronk (pid 760941) held 13.2 GB of the 22 GB GPU** for a loaded LLM, leaving training ~9 GB. **kronk must be stopped while training.** The launcher now checks free GPU memory first (`--min-gpu-free-gb 18`) and lists the processes using it, and sets `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`. The pickling fix was confirmed: the run reached the optimizer step.
 - Harmless warning "418 modules in eval mode at the start of training": the official module calls `self.train()` at every training stretch.
 
-**Next on the server:** `bash setup_gigaam_train.sh` → `python prepare_data.py` (in tmux) → `python train_gigaam.py --trial` → send the output.
+**Trial run on the L4 ✅ (2026-11-28, kronk stopped):** GigaAM large_ctc, batch 8 × accumulate 4 (= 32 clips/step), bf16, activation checkpointing, max 30 s → **fits in memory**.
+- Speed: **~4.2 s per optimizer step** (50 steps = 212 s) → 1,000 steps ≈ 70 min, **6,000 steps ≈ 7 h**.
+- Validation (320 held-out clips): val WER **8.0% at step 50 → 7.75% at step 100**, val loss 3.80 → 3.82.
+- Single-batch train loss jumped 5.17 → 64.4 (likely a batch of long 30 s clips; CTC loss grows with length). Validation stayed stable. Watch the smoothed curve in TensorBoard during the real run.
+- Trial checkpoint: `checkpoints/models/multilinguallargectc_..._100steps_.../...step=000100-val_wer=0.0775.ckpt` (can be deleted, 2.4 GB).
+
+**Real run finished ✅ (2026-11-29):** 6,000 steps (6 validation rounds of 1,000 steps). **Best checkpoint = the last one, step 6000, val WER 8.08%** (on 60 val batches ≈ 960 clips; not comparable with the trial's 7.75% on 20 batches). The best being the final step means it was still improving, so more steps may help.
+Checkpoint: `checkpoints/models/multilinguallargectc_lr2e-5_wd0.01_b8_agb4_6000steps_vcs1000_acckpt_vfb60_raw_dur0.1-30s_pr-bf16mixed/gigaam-multilingual_large_ctc-epoch=05-step=006000-val_wer=0.0808.ckpt`
+- [x] Evaluate on FLEURS and on `test_set/` (2026-11-29)
+
+**Fine-tuned evaluation (2026-11-29, greedy decoding / beams 1):**
+
+| Model | FLEURS WER | FLEURS WER (fair) | CER (fair) | s/clip |
+|---|---|---|---|---|
+| Kotib/uzbek_stt_v1 | — | 6.3% | — | 2.0 |
+| GigaAM base | 11.1% | **8.1%** | 1.4% | 0.35 |
+| **GigaAM fine-tuned (step 6000)** | 12.3% | **9.9%** | 1.5% | 0.36 |
+
+- **FLEURS got worse (+1.8 points fair WER), but mostly because of spelling style, not recognition.** 46 of 100 hypotheses changed. Most of the new "errors" copy the spelling used in our training transcripts (USC, YouTube, uzbekvoice), which differs from FLEURS's book style:
+  - Words joined that FLEURS separates: `sa'yharakatlarini`, `bo'lsada`, `xulqatvor`, `shtabkvartirasi`, `pastbaland`, `grekfalsafiy`. Each one counts as 2 word errors.
+  - Apostrophes dropped: `tog dovolari`, `ananaviy`, `doimy`. These are a few real regressions.
+  - Shortened forms: `klome` for kilometr.
+  - Real improvements too: `boshqalarda`, `kivu`, `ichimliklar`, `bas`.
+- **Real calls (`test_set/`, 20 calls, 54 min) got clearly better.** RTF 0.02, the same speed as before.
+  - **No more Cyrillic mixed in.** Base wrote `тех поддержка`, `где то`, `мой район`; fine-tuned writes Latin (`texpodderzhka`, `moy rayon`).
+  - **Far fewer dropped words.** For example, base kept about half of test12; fine-tuned recovers the whole dialogue ("feruzania beringlar bundan keyin boshqadan telefon qilsangiz bularga tushasiz ... iskandar nomeri bo'lsa beringlar").
+  - Better colloquial Uzbek: `xo'p` (base wrote `hop`), `menga`, `assalomu alaykum`, `tuzukmisiz`, `necha oydan beri bermayapti`.
+  - Some joined-word errors remain: `bo'ladilarbuyo'qqa`, `bo'ldixop`.
+- **Decision:** use the **fine-tuned checkpoint as the agent's ASR**. It is 6× faster than Kotib, does not loop, and is better on our domain (call-center speech). FLEURS book-style WER is not our target.
+- Ideas for next time:
+  - (a) Score `test_set/` properly. **Started 2026-11-29:** draft references for 8 calls (~10.5 min) are in `test_set_refs/`. They need correcting by ear, then run `asr_baseline.py ... --audio-dir test_set --refs test_set_refs` for fine-tuned, base and Kotib.
+  - (b) Train longer, since the best checkpoint was the last one.
+  - (c) Add a fair-WER rule that ignores joined vs separated compounds, so FLEURS reflects recognition rather than spelling.
+
+**(Earlier plan):** the real run, `python train_gigaam.py --max-steps 6000` in tmux (~7 h, kronk must stay stopped), then evaluate the best checkpoint on FLEURS (vs GigaAM 8.1%, Kotib 6.3%) and on `test_set/`.
 
 ⚠️ **New official Uzbek Latin alphabet (law of 21 Oct 2026):** `oʻ`→`ö`, `gʻ`→`ğ`, `sh`→`ş`, `ch`→`ç` (per the openlimi card). Our models, prompts and other datasets use the **old** alphabet. **Decision needed:** which alphabet the agent uses. Never mix both in one training set without converting.
 

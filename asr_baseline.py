@@ -7,6 +7,8 @@ Three modes:
     python asr_baseline.py --model M --audio-dir test_audios
         # transcribe every audio file in the folder; if "name.txt" (what was actually said)
         # sits next to "name.m4a", WER is computed too. Model is loaded only once.
+    python asr_baseline.py --model M --audio-dir test_set --refs test_set_refs
+        # references from another folder (test_set_refs/ is in git; see its README)
 
 Options:
     --beams 1     greedy decoding for Whisper models (faster). Default is 5 beams, which is also
@@ -283,6 +285,22 @@ def run_fleurs(asr, args):
     print(f"Full results saved to {out_path}")
 
 
+def read_reference(folder, stem):
+    """Text of "<stem>.txt" without "#" comment lines; None if missing or still a draft.
+
+    Files that contain a "# DRAFT" line are skipped: they hold the model's own transcript and
+    would make that model look perfect until someone has corrected them by ear.
+    """
+    txt = os.path.join(folder, stem + ".txt")
+    if not os.path.exists(txt):
+        return None
+    lines = open(txt, encoding="utf-8").read().splitlines()
+    if any(line.strip().upper().startswith("# DRAFT") for line in lines):
+        return None
+    text = " ".join(line.strip() for line in lines if not line.lstrip().startswith("#"))
+    return text.strip() or None
+
+
 def run_dir(asr, args):
     folder = args.audio_dir.rstrip("/")
     files = sorted(f for f in os.listdir(folder) if os.path.splitext(f)[1].lower() in AUDIO_EXTS)
@@ -293,8 +311,7 @@ def run_dir(asr, args):
     total_audio = total_time = 0.0
     for name in files:
         path = os.path.join(folder, name)
-        txt = os.path.join(folder, os.path.splitext(name)[0] + ".txt")
-        ref = open(txt, encoding="utf-8").read().strip() if os.path.exists(txt) else None
+        ref = read_reference(args.refs or folder, os.path.splitext(name)[0])
         array, sr = load_audio(path)
         t0 = time.time()
         hyp = transcribe(asr, array, sr, args.beams)
@@ -342,6 +359,7 @@ def main():
     p.add_argument("--n", type=int, default=100, help="number of FLEURS test samples")
     p.add_argument("--audio", help="transcribe this one audio file")
     p.add_argument("--audio-dir", help="transcribe (and score) every audio file in this folder")
+    p.add_argument("--refs", help="folder with the reference <name>.txt files (default: --audio-dir)")
     p.add_argument("--beams", type=int, default=DEFAULT_BEAMS,
                    help="Whisper beam search width (default 5; 1 = greedy, faster)")
     args = p.parse_args()
