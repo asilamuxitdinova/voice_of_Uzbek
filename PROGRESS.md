@@ -276,9 +276,11 @@ Checkpoint: `checkpoints/models/multilinguallargectc_lr2e-5_wd0.01_b8_agb4_6000s
   - Some joined-word errors remain: `bo'ladilarbuyo'qqa`, `bo'ldixop`.
 - **Decision:** use the **fine-tuned checkpoint as the agent's ASR**. It is 6× faster than Kotib, does not loop, and is better on our domain (call-center speech). FLEURS book-style WER is not our target.
 - Ideas for next time:
-  - (a) Score `test_set/` properly. **Started 2026-11-29:** draft references for 8 calls (~10.5 min) are in `test_set_refs/`. They need correcting by ear, then run `asr_baseline.py ... --audio-dir test_set --refs test_set_refs` for fine-tuned, base and Kotib.
+  - (a) Score `test_set/` properly. **Started 2026-11-29:** draft references for 8 calls (~10.5 min) are in `test_set_refs/`. They need correcting by ear, then run `asr_baseline.py ... --audio-dir test_set --refs test_set_refs` for fine-tuned, base and Kotib. **Waiting (2026-11-29):** other people on the team are writing transcripts of the test audios; use theirs when ready.
   - (b) Train longer, since the best checkpoint was the last one.
   - (c) Add a fair-WER rule that ignores joined vs separated compounds, so FLEURS reflects recognition rather than spelling.
+
+**ElevenLabs Scribe (paid cloud API) added for comparison (2026-12-01):** `python asr_baseline.py --model elevenlabs/scribe_v2` (or `scribe_v3`, its successor). Needs `ELEVENLABS_API_KEY` on the server. Request uses `language_code=uzb` and no audio-event tags. ElevenLabs' own docs rate Uzbek as "Good (>10% to ≤20% WER)" for Scribe v2. Not open source and billed per audio, so it is a benchmark rather than an agent candidate unless it clearly wins. Zero data retention is enterprise-only, so **don't send the real customer calls (`test_set/`) without approval**; FLEURS is public. Their TTS models eleven_v3 and eleven_v4 list Uzbek, which could be an option for commercial TTS.
 
 **(Earlier plan):** the real run, `python train_gigaam.py --max-steps 6000` in tmux (~7 h, kronk must stay stopped), then evaluate the best checkpoint on FLEURS (vs GigaAM 8.1%, Kotib 6.3%) and on `test_set/`.
 

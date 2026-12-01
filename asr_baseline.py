@@ -7,6 +7,7 @@ Three modes:
     python asr_baseline.py --model M --audio-dir test_audios
         # transcribe every audio file in the folder; if "name.txt" (what was actually said)
         # sits next to "name.m4a", WER is computed too. Model is loaded only once.
+    python asr_baseline.py --model elevenlabs/scribe_v2  # paid ElevenLabs API, needs ELEVENLABS_API_KEY
     python asr_baseline.py --model M --audio-dir test_set --refs test_set_refs
         # references from another folder (test_set_refs/ is in git; see its README)
 
@@ -218,11 +219,53 @@ class GigaAMASR:
         return " ".join(t for t in texts if t)
 
 
+class ElevenLabsASR:
+    """ElevenLabs Scribe speech-to-text (paid cloud API), for comparison only.
+
+    --model elevenlabs/scribe_v2 (or elevenlabs/scribe_v3). Needs ELEVENLABS_API_KEY in the
+    environment. Audio is uploaded to ElevenLabs - only send recordings that may leave the company.
+    """
+    URL = "https://api.elevenlabs.io/v1/speech-to-text"
+
+    def __init__(self, model_name: str):
+        self.model_id = model_name.split("/", 1)[1]
+        self.key = os.environ.get("ELEVENLABS_API_KEY")
+        if not self.key:
+            raise SystemExit("Set the API key first:  export ELEVENLABS_API_KEY=...  (never commit it)")
+
+    def __call__(self, array, sr) -> str:
+        import io
+
+        import requests
+        import soundfile as sf
+
+        buf = io.BytesIO()
+        sf.write(buf, array, sr, format="FLAC")  # lossless and ~3x smaller than WAV
+        data = {"model_id": self.model_id, "language_code": "uzb",  # ISO 639-3, as the docs list it
+                "tag_audio_events": "false", "diarize": "false"}
+        for attempt in range(5):
+            r = requests.post(self.URL, headers={"xi-api-key": self.key}, data=data,
+                              files={"file": ("audio.flac", buf.getvalue(), "audio/flac")}, timeout=600)
+            if r.status_code == 429 or r.status_code >= 500:  # rate limit / server hiccup: wait, retry
+                time.sleep(2 ** attempt * 5)
+                continue
+            if r.status_code != 200:
+                raise SystemExit(f"ElevenLabs error {r.status_code}: {r.text[:500]}")
+            return r.json().get("text", "").strip()
+        raise SystemExit(f"ElevenLabs kept failing ({r.status_code}): {r.text[:300]}")
+
+
+def is_api(model_name: str) -> bool:
+    return model_name.lower().startswith("elevenlabs/")
+
+
 def is_gigaam(model_name: str) -> bool:
     return "gigaam" in model_name.lower()
 
 
 def load_asr(model_name: str):
+    if is_api(model_name):
+        return ElevenLabsASR(model_name)
     if is_gigaam(model_name):
         return GigaAMASR(model_name)
     return pipeline(
@@ -238,8 +281,8 @@ DEFAULT_BEAMS = 5  # what transformers uses by default; all Whisper results befo
 
 
 def transcribe(asr, array, sr, beams: int = DEFAULT_BEAMS) -> str:
-    if isinstance(asr, GigaAMASR):
-        return asr(array, sr)  # CTC greedy decoding; --beams does not apply
+    if isinstance(asr, (GigaAMASR, ElevenLabsASR)):
+        return asr(array, sr)  # GigaAM: CTC greedy decoding; ElevenLabs: cloud. --beams does not apply
     # Always pass num_beams: transformers' ASR pipeline silently defaults to 5 beams.
     gen = {"language": "uzbek", "task": "transcribe", "num_beams": beams}
     out = asr({"raw": array, "sampling_rate": sr}, generate_kwargs=gen)
@@ -251,7 +294,7 @@ def out_name(model: str, beams: int, suffix: str = "") -> str:
         exp = os.path.basename(os.path.dirname(os.path.abspath(model)))
         model = f"ft_{exp}_{os.path.basename(model)[:-5]}"
     name = f"results/asr_{re.sub(r'[/@=]', '_', model)}"
-    if beams != DEFAULT_BEAMS and not is_gigaam(model):
+    if beams != DEFAULT_BEAMS and not is_gigaam(model) and not is_api(model):
         name += f"_beam{beams}"
     return name + (f"_{suffix}" if suffix else "") + ".txt"
 
@@ -365,9 +408,9 @@ def main():
     args = p.parse_args()
 
     print(f"Loading {args.model} ...")
-    if is_gigaam(args.model):
+    if is_gigaam(args.model) or is_api(args.model):
         if args.beams != DEFAULT_BEAMS:
-            print("Note: GigaAM uses CTC greedy decoding - --beams is ignored.")
+            print("Note: --beams only applies to Whisper models - ignored.")
         args.beams = 1
     asr = load_asr(args.model)
     os.makedirs("results", exist_ok=True)
