@@ -45,7 +45,7 @@ import soundfile as sf
 
 from asr_baseline import load_asr, load_audio, transcribe
 from llm_baseline import chat_stream
-from tts_baseline import UzbekTTS
+from tts_baseline import UzbekTTS, voice_label
 from uz_text import numbers_to_words
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -89,7 +89,8 @@ def new_id() -> str:
 
 
 class Agent:
-    def __init__(self, asr_model: str, llm: str, base_url: str, max_tokens: int, log_dir: str = None):
+    def __init__(self, asr_model: str, llm: str, base_url: str, max_tokens: int, log_dir: str = None,
+                 tts_model: str = "mms", tts_speed: float = 1.0):
         self.asr_name, self.llm, self.base, self.max_tokens = asr_model, llm, base_url.rstrip("/"), max_tokens
         self.log_dir = log_dir
         self.log_lock = threading.Lock()
@@ -98,7 +99,8 @@ class Agent:
         print(f"Loading ASR: {asr_model}", flush=True)
         self.asr = load_asr(asr_model)
         print("Loading TTS ...", flush=True)
-        self.tts = UzbekTTS()
+        self.tts = UzbekTTS(tts_model, speed=tts_speed)
+        self.tts_label = voice_label(tts_model) + (f" x{tts_speed}" if tts_speed != 1.0 else "")
         self.lock = threading.Lock()  # one request at a time on the GPU
         self.history = {}             # session id -> [messages]
         self.tts.synth("salom")       # warm-up
@@ -108,7 +110,7 @@ class Agent:
         if asr.endswith(".ckpt"):
             step = re.search(r"step=0*(\d+)", asr)
             asr = "GigaAM (fine-tuned" + (f", {step.group(1)} steps)" if step else ")")
-        return {"asr": asr, "llm": self.llm, "tts": "MMS Uzbek"}
+        return {"asr": asr, "llm": self.llm, "tts": self.tts_label}
 
 
     def log(self, name: str, record: dict):
@@ -657,6 +659,10 @@ def main():
     p.add_argument("--asr-model", default=None,
                    help="ASR model or fine-tuned .ckpt (default: newest checkpoint, else base GigaAM)")
     p.add_argument("--llm", default=os.getenv("LLM_MODEL", "google/gemma-4-12b-it-qat-q4_0"))
+    p.add_argument("--tts-model", default=os.getenv("TTS_MODEL", "mms"),
+                   help="voice: mms, girl, or a Hugging Face VITS model id (see tts_baseline.py)")
+    p.add_argument("--tts-speed", type=float, default=float(os.getenv("TTS_SPEED", "1.0")),
+                   help="speaking rate (0.9 = a bit slower)")
     p.add_argument("--base-url", default=os.getenv("LLM_BASE_URL", "http://localhost:11435/v1"))
     p.add_argument("--max-tokens", type=int, default=160, help="answer length limit (short = faster)")
     p.add_argument("--port", type=int, default=7860)
@@ -678,7 +684,8 @@ def main():
         raise SystemExit(f"LLM {args.llm!r} is not on kronk. Choose with --llm:\n  " + "\n  ".join(models))
 
     code = "" if args.no_code else (args.code or secrets.token_urlsafe(6))
-    agent = Agent(asr_model, args.llm, args.base_url, args.max_tokens, args.log_dir or None)
+    agent = Agent(asr_model, args.llm, args.base_url, args.max_tokens, args.log_dir or None,
+                  args.tts_model, args.tts_speed)
     print("Warming up the LLM (kronk loads it on first use) ...", flush=True)
     log_dir, agent.log_dir = agent.log_dir, None  # the warm-up is not a tester: keep it out of the logs
     for _ in agent.stream_text("warmup", "Salom"):

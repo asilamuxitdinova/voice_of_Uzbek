@@ -172,6 +172,21 @@ Score = average of the 1–5 manual scores over 20 prompts in `prompts_uz.txt`.
 | | facebook/mms-tts-uzb-script_cyrillic | | | |
 | | uzlm/sayro-tts-1.7B | | | Gated: access requested? License OK for our use? Built-in speaker or reference voice? |
 
+**Voice work started (2026-12-08).** Testers of the demo said the MMS voice sounds "scary" (robotic male voice). Uzbek voices found on Hugging Face (searched 2026-12-08; nothing listened to yet):
+
+| Model | Type | License | Voice | Effort to try |
+|---|---|---|---|---|
+| `MuzaffarSharofitdinov/mms-tts-uzbek-girl-voice_cyrillic` | VITS, fine-tune of MMS, 16 kHz | CC-BY-4.0 (commercial OK with credit) | Built-in female | **None: same code as MMS.** `--model girl` |
+| `Abduqayum/uzbek-tts-natural-speech-chatterbox` | Chatterbox, ~30 h audiobook speaker | MIT | Built-in voice + cloning | Separate environment + a fine-tuning repo |
+| `mrmuminov/Qwen3-TTS-12Hz-0.6B-Uzbek` | Qwen3-TTS 0.6B | Apache-2.0 | Unknown (card not readable without login) | Same environment as sayro (`.venv-tts`) |
+| `uzlm/sayro-tts-1.7B` | Qwen3-TTS 1.7B | other, gated | Unknown | `setup_sayro.sh` ready, access never requested |
+| `Anadilorg/Anadil_Uzbek_TTS` | VoxCPM2 LoRA, 48 kHz | MIT | Needs a reference clip | Separate environment, ~9 GB memory |
+| `mrmuminov/f5-tts-uzbek` | F5-TTS | CC-BY-NC-4.0 (non-commercial) | Needs a reference clip | Separate environment |
+| ElevenLabs eleven_v3 / v4 | Cloud API | Paid | Many voices | API key; text leaves the server |
+
+- Step 1 (ready, not run): `tts_baseline.py --model girl` against `--model mms` on the same sentences. The voice is now a setting everywhere: `--tts-model` / `--tts-speed` in `agent_demo.py` (or `TTS_MODEL` in the service file) and `--tts-model` in `voice_pipeline.py`. A fixed random seed keeps the voice identical between sentences.
+- Step 2 if the female VITS voice is still not good enough: Chatterbox (MIT) or the Qwen3-TTS models, which sound far more natural but are slower and need their own environment. GPU memory is tight next to Gemma 12B (13 GB) and GigaAM.
+
 ### 1.4 End-to-end pipeline
 
 | Date | ASR model | LLM | ASR s | LLM s | TTS s | Total s | Notes |

@@ -25,6 +25,7 @@ def main():
     p.add_argument("--asr-model", default="openai/whisper-large-v3-turbo")
     p.add_argument("--base-url", default=os.getenv("LLM_BASE_URL", "http://localhost:11435/v1"))
     p.add_argument("--model", default=os.getenv("LLM_MODEL"))
+    p.add_argument("--tts-model", default="mms", help="voice: mms, girl, or a Hugging Face VITS model id")
     p.add_argument("--apst", action="store_true", help="APST input for uzlm/alloma models")
     args = p.parse_args()
     enc = to_apst if args.apst else (lambda s: s)
@@ -34,7 +35,7 @@ def main():
 
     print("Loading ASR and TTS models (one-time) ...")
     asr = load_asr(args.asr_model)
-    tts = UzbekTTS()
+    tts = UzbekTTS(args.tts_model)
     array, sr = load_audio(args.audio)
 
     # warm-up so the timings below reflect steady state, not first-call overhead
