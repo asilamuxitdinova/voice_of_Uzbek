@@ -54,6 +54,31 @@ def flags(text: str) -> str:
     return ", ".join(out) or "-"
 
 
+def chat(base: str, model: str, messages: list, max_tokens: int, think: bool = False):
+    """One chat completion on kronk -> (answer text, full response JSON).
+
+    Thinking models (Gemma 4, Qwen3, ...) first write hidden reasoning, and those tokens count
+    towards max_tokens. With a small limit the reasoning used everything and "content" came back
+    EMPTY (all Gemma 4 answers of 2026-11-27). A voice agent needs short, fast answers, so thinking
+    is switched off unless think=True. kronk's request field for that is "enable_thinking".
+    """
+    body = {"model": model, "messages": messages, "max_tokens": max_tokens, "temperature": 0.3}
+    if not think:
+        body["enable_thinking"] = False
+    r = requests.post(f"{base}/chat/completions", json=body, timeout=300)
+    r.raise_for_status()
+    data = r.json()
+    choice = data["choices"][0]
+    answer = (choice["message"].get("content") or "").strip()
+    if not answer:
+        usage = data.get("usage") or {}
+        reasoning = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
+        print(f"  ! EMPTY answer from {model}: finish_reason={choice.get('finish_reason')}, "
+              f"completion_tokens={usage.get('completion_tokens')}, reasoning_tokens={reasoning}, "
+              f"has reasoning_content={bool(choice['message'].get('reasoning_content'))}", flush=True)
+    return answer, data
+
+
 def pick_model(base_url: str) -> str:
     r = requests.get(f"{base_url}/models", timeout=30)
     r.raise_for_status()
@@ -70,6 +95,8 @@ def main():
     p.add_argument("--prompts", default="prompts_uz.txt")
     p.add_argument("--system", default=DEFAULT_SYSTEM)
     p.add_argument("--max-tokens", type=int, default=300)
+    p.add_argument("--think", action="store_true",
+                   help="leave the model's thinking mode on (slower; needs a much larger --max-tokens)")
     p.add_argument("--apst", action="store_true",
                    help="replace apostrophes with APST in the input (for uzlm/alloma models)")
     args = p.parse_args()
@@ -90,23 +117,12 @@ def main():
         f.write("Score each answer 1-5 (grammar / stays in Uzbek / useful).\n\n")
         for i, prompt in enumerate(prompts, 1):
             t0 = time.time()
-            r = requests.post(
-                f"{base}/chat/completions",
-                json={
-                    "model": model,
-                    "messages": [
-                        {"role": "system", "content": enc(args.system)},
-                        {"role": "user", "content": enc(prompt)},
-                    ],
-                    "max_tokens": args.max_tokens,
-                    "temperature": 0.3,
-                },
-                timeout=300,
-            )
+            answer, data = chat(base, model, [
+                {"role": "system", "content": enc(args.system)},
+                {"role": "user", "content": enc(prompt)},
+            ], args.max_tokens, think=args.think)
             dt = time.time() - t0
-            r.raise_for_status()
-            data = r.json()
-            answer = from_apst(data["choices"][0]["message"]["content"].strip())
+            answer = from_apst(answer)
             ntok = (data.get("usage") or {}).get("completion_tokens", 0)
             total_time += dt
             total_tokens += ntok

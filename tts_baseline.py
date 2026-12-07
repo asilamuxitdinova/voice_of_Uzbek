@@ -38,6 +38,8 @@ class UzbekTTS:
         if needs_conversion(text):
             text = to_cyrillic(text)
         inputs = self.tok(text, return_tensors="pt").to(self.device)
+        if inputs["input_ids"].shape[-1] < 2:  # empty text, or only characters the voice can't read
+            raise ValueError(f"Nothing to speak: {text!r}")
         with torch.no_grad():
             return self.model(**inputs).waveform[0].cpu().numpy(), text
 

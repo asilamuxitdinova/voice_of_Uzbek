@@ -159,6 +159,12 @@ Score = average of the 1–5 manual scores over 20 prompts in `prompts_uz.txt`.
 | | uzlm/alloma-8B-Instruct Q4_K_M (`--apst`) | | | | |
 | | uzlm/alloma-8B-Instruct Q4_K_M (no APST) | | | | |
 
+⚠️ **The Gemma 4 rows above are invalid (found 2026-12-07).** Gemma 4 is a thinking model: it writes hidden reasoning first, and those tokens count towards `max_tokens`. With our limit of 300 the reasoning used everything, so the answer came back **empty**: 20 of 20 for the 12B, 17 of 20 for the 26B, 15 of 20 for the E4B (every run stopped at exactly 300 tokens). Qwen2.5 has no thinking mode and answered all 20. The times and tok/s for Gemma measured reasoning, not answers.
+- Found when `voice_pipeline.py` crashed in TTS with `narrow(): length must be non-negative`: the empty LLM answer reached the voice model.
+- Fix: `llm_baseline.chat()` now sends kronk's `"enable_thinking": false` (`--think` turns it back on). Empty answers are reported with `finish_reason` and the reasoning token count. The pipeline prints the ASR text and the answer as soon as it has them, and stops with a clear message if either is empty.
+- [ ] Re-run `llm_baseline.py` for the three Gemma 4 models, then score all LLMs.
+- [ ] First end-to-end run with the fine-tuned GigaAM (ASR loaded fine next to kronk; no timings yet).
+
 ### 1.3 TTS
 
 | Date | Model | Clarity (clear / robotic / hard to understand) | Speed (audio s / gen s) | Notes |
@@ -281,6 +287,10 @@ Checkpoint: `checkpoints/models/multilinguallargectc_lr2e-5_wd0.01_b8_agb4_6000s
   - (c) Add a fair-WER rule that ignores joined vs separated compounds, so FLEURS reflects recognition rather than spelling.
 
 **ElevenLabs Scribe (paid cloud API) added for comparison (2026-12-01):** `python asr_baseline.py --model elevenlabs/scribe_v2` (or `scribe_v3`, its successor). Needs `ELEVENLABS_API_KEY` on the server. Request uses `language_code=uzb` and no audio-event tags. ElevenLabs' own docs rate Uzbek as "Good (>10% to ≤20% WER)" for Scribe v2. Not open source and billed per audio, so it is a benchmark rather than an agent candidate unless it clearly wins. Zero data retention is enterprise-only, so **don't send the real customer calls (`test_set/`) without approval**; FLEURS is public. Their TTS models eleven_v3 and eleven_v4 list Uzbek, which could be an option for commercial TTS.
+
+**ElevenLabs Scribe v2 result (2026-12-01, FLEURS 100):** WER 12.8%, **fair WER 10.6%, CER 2.6%**, 1.13 s per clip (network). That is worse than GigaAM base (8.1% / 1.4%), the fine-tuned model (9.9% / 1.5%) and Kotib (6.3%). The CER is almost 2× GigaAM's, so these are real letter errors, not spelling style: `say` for sa'y, `do'dalar` for to'dalar, `o'rik tarvi odisi` for o'liklar vodiysi, plus English spellings of names (`great yarmouth`). Paid plans use the same model, so upgrading would not lower the WER. **Decision: no ElevenLabs for ASR; stay with GigaAM (fine-tuned).** ElevenLabs remains a possible TTS option.
+
+Kotib on `test_set/` (greedy decoding): 693 s for 54 min of audio (RTF 0.21), about **13× slower than GigaAM** (RTF 0.02).
 
 **(Earlier plan):** the real run, `python train_gigaam.py --max-steps 6000` in tmux (~7 h, kronk must stay stopped), then evaluate the best checkpoint on FLEURS (vs GigaAM 8.1%, Kotib 6.3%) and on `test_set/`.
 

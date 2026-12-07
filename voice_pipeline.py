@@ -14,7 +14,7 @@ import requests
 import soundfile as sf
 
 from asr_baseline import load_asr, load_audio, transcribe
-from llm_baseline import DEFAULT_SYSTEM, from_apst, pick_model, to_apst
+from llm_baseline import DEFAULT_SYSTEM, chat, from_apst, pick_model, to_apst
 from tts_baseline import UzbekTTS
 
 
@@ -45,21 +45,18 @@ def main():
     question = transcribe(asr, array, sr)
     t1 = time.time()
 
-    r = requests.post(
-        f"{base}/chat/completions",
-        json={
-            "model": model,
-            "messages": [
-                {"role": "system", "content": enc(DEFAULT_SYSTEM)},
-                {"role": "user", "content": enc(question)},
-            ],
-            "max_tokens": 200,
-            "temperature": 0.3,
-        },
-        timeout=300,
-    )
-    r.raise_for_status()
-    answer = from_apst(r.json()["choices"][0]["message"]["content"].strip())
+    print(f"\nUSER (ASR):  {question}", flush=True)
+    if not question.strip():
+        raise SystemExit("ASR returned no text for this audio - nothing to send to the LLM.")
+
+    answer, _ = chat(base, model, [
+        {"role": "system", "content": enc(DEFAULT_SYSTEM)},
+        {"role": "user", "content": enc(question)},
+    ], max_tokens=200)
+    answer = from_apst(answer)
+    print(f"AGENT (LLM): {answer}", flush=True)
+    if not answer:
+        raise SystemExit("The LLM returned an empty answer (see the line above) - nothing to speak.")
     t2 = time.time()
 
     wav, spoken = tts.synth(answer)
@@ -68,8 +65,6 @@ def main():
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
     sf.write(args.out, wav, tts.sr)
 
-    print(f"\nUSER (ASR):  {question}")
-    print(f"AGENT (LLM): {answer}")
     print(f"TTS input:   {spoken}")
     print(f"\nASR {t1 - t0:.2f}s | LLM {t2 - t1:.2f}s | TTS {t3 - t2:.2f}s | TOTAL {t3 - t0:.2f}s")
     print(f"Answer audio saved to {args.out}")
