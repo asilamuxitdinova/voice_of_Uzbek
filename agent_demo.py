@@ -383,6 +383,8 @@ PAGE = r"""<!doctype html>
   #gate input[type=checkbox] { margin-top:4px; width:18px; height:18px; flex:none; }
   #gate .go { background:var(--accent); color:var(--accent-ink); border:none; font-weight:600; }
   #gate .err { color:var(--rec); font-size:.9rem; min-height:1.3em; }
+  .auto { display:flex; align-items:center; gap:6px; font-size:.85rem; color:var(--muted); cursor:pointer; }
+  .auto input { width:16px; height:16px; }
   .btn { padding:9px 14px; border-radius:10px; border:1px solid var(--line); background:var(--card);
          color:var(--ink); font:inherit; cursor:pointer; white-space:nowrap; }
 </style>
@@ -405,7 +407,8 @@ PAGE = r"""<!doctype html>
 </form></div>
 <main>
   <h1>O'zbek ovozli yordamchi</h1>
-  <p class="sub">Mikrofon tugmasini bosing, savolingizni o'zbek tilida ayting, yana bir marta bosing.</p>
+  <p class="sub">Mikrofon tugmasini bosing va savolingizni o'zbek tilida ayting. Gapirib bo'lganingizda
+     yordamchi o'zi to'xtab, javob beradi.</p>
   <div class="models" id="models"></div>
   <div id="log"><div class="empty" id="empty">Suhbat hali boshlanmadi.</div></div>
 </main>
@@ -416,6 +419,7 @@ PAGE = r"""<!doctype html>
       <rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg>
   </button>
   <div id="status" role="status" aria-live="polite">Tayyor</div>
+  <label class="auto"><input type="checkbox" id="auto" checked> Jim bo'lganimda avtomatik to'xtash</label>
   <form id="form">
     <input type="text" id="text" placeholder="Yoki savolni yozing..." autocomplete="off" aria-label="Savolni yozing">
     <button class="btn" type="submit">Yuborish</button>
@@ -566,26 +570,68 @@ async function send(path, body, type) {
   setBusy(false);
 }
 
+// Automatic stop: watch the microphone level and send the question once the speaker goes quiet.
+const SILENCE_MS = 1300;     // quiet for this long after speech = finished speaking
+const NO_SPEECH_MS = 8000;   // nothing said at all for this long = cancel
+const MAX_MS = 55000;        // never record longer than this
+let watcher = null;
+
+function watchSilence(stream, onDone, onNothing) {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return null;                       // very old browser: manual stop only
+  const ctx = new AC(), node = ctx.createAnalyser(), data = new Float32Array(2048);
+  node.fftSize = 2048;
+  ctx.createMediaStreamSource(stream).connect(node);
+  const began = performance.now();
+  let noise = 0, calibrated = 0, spoke = false, quietSince = 0;
+  const timer = setInterval(() => {
+    node.getFloatTimeDomainData(data);
+    let sum = 0; for (const v of data) sum += v * v;
+    const level = Math.sqrt(sum / data.length), now = performance.now();
+    if (now - began < 400) { noise += level; calibrated++; return; }   // learn the room's noise first
+    const threshold = Math.max(0.012, (calibrated ? noise / calibrated : 0) * 3);
+    if (level > threshold) { spoke = true; quietSince = 0; }
+    else if (spoke) {
+      quietSince = quietSince || now;
+      if (now - quietSince > SILENCE_MS) return onDone();
+    }
+    if (!spoke && now - began > NO_SPEECH_MS) return onNothing();
+    if (now - began > MAX_MS) return onDone();
+  }, 80);
+  return { stop() { clearInterval(timer); ctx.close().catch(() => {}); } };
+}
+
 $('mic').onclick = async () => {
   if (recorder && recorder.state === 'recording') { recorder.stop(); return; }
   if (busy) return;
   stopAudio();
   try {
-    stream = await navigator.mediaDevices.getUserMedia({audio: true});
+    stream = await navigator.mediaDevices.getUserMedia(
+      {audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true}});
   } catch (e) { status('Mikrofonga ruxsat berilmadi. Brauzer sozlamalarini tekshiring.'); return; }
   chunks = [];
-  recorder = new MediaRecorder(stream);
-  recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
-  recorder.onstop = () => {
+  let cancelled = false;
+  const rec = recorder = new MediaRecorder(stream);
+  rec.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+  rec.onstop = () => {
+    watcher?.stop(); watcher = null;
     stream.getTracks().forEach(t => t.stop());
     $('mic').classList.remove('rec'); $('mic').setAttribute('aria-label', 'Gapirishni boshlash');
-    const blob = new Blob(chunks, {type: recorder.mimeType || 'audio/webm'});
+    if (cancelled) { status('Hech narsa eshitilmadi. Tugmani bosib, qaytadan ayting.'); return; }
+    const blob = new Blob(chunks, {type: rec.mimeType || 'audio/webm'});
     send('/talk', blob, blob.type || 'audio/webm');
   };
-  recorder.start();
+  rec.start();
+  const finish = () => { if (rec.state === 'recording') rec.stop(); };
+  watcher = $('auto').checked
+    ? watchSilence(stream, finish, () => { cancelled = true; finish(); }) : null;
   $('mic').classList.add('rec'); $('mic').setAttribute('aria-label', 'To\'xtatish va yuborish');
-  status('Tinglayapman... tugatish uchun yana bosing');
+  status(watcher ? 'Tinglayapman... gapirib bo\'lganingizda o\'zim to\'xtayman'
+                 : 'Tinglayapman... tugatish uchun yana bosing');
 };
+
+$('auto').checked = store.get('auto') !== '0';
+$('auto').onchange = () => store.set('auto', $('auto').checked ? '1' : '0');
 
 $('form').onsubmit = e => {
   e.preventDefault();
