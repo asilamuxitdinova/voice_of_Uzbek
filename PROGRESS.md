@@ -320,6 +320,15 @@ Training datasets also have their own licenses (see the dataset table). A model 
 
 ---
 
+## Demo agent (2026-12-07)
+
+- **First end-to-end run with the fine-tuned GigaAM + Gemma 4 12B + MMS worked** after thinking was switched off. The user judged the answer "really good". Timings not recorded yet.
+- **`agent_demo.py` added:** a browser page to show the agent to others (microphone → ASR → LLM → TTS → audio, with per-stage timings, a short conversation memory and a typed-question fallback). It uses only the standard library for the web part. Reached through `ssh -L 7860:localhost:7860 kronk`, because browsers only allow the microphone on localhost or https. Not run yet.
+- Plan: keep the demo as the showcase and swap in better models (`--asr-model`, `--llm`) as they improve.
+- ⚠️ The demo voice is MMS (non-commercial license): fine for internal demos, not for a product.
+
+---
+
 ## Decisions
 
 | Date | Decision | Why |

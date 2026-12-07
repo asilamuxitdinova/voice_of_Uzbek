@@ -213,6 +213,23 @@ python asr_baseline.py --model checkpoints/models/<exp>/<best>.ckpt --audio-dir 
 ```
 Same FLEURS / fair-WER scoring as the baseline, so the result compares directly with GigaAM (8.1%) and Kotib (6.3%).
 
+## Demo: talk to the agent in a browser
+
+`agent_demo.py` is a small web page: press the microphone, ask in Uzbek, hear the answer.
+It chains ASR (newest fine-tuned GigaAM) → LLM (kronk) → TTS and shows the time of each stage.
+
+On the server (kronk running, venv active, inside tmux):
+
+    python agent_demo.py
+
+On your PC (the browser only allows the microphone on localhost, so tunnel the port):
+
+    ssh -L 7860:localhost:7860 kronk
+
+Then open http://localhost:7860. Options: `--llm <kronk model>`, `--asr-model <model or .ckpt>`.
+To show an improved model, stop the demo and start it with the new model. The page shows which
+models are running.
+
 ## Next phases
 3. QLoRA fine-tune the best LLM on domain dialogs → GGUF → kronk
 4. TTS: a commercially usable Uzbek voice (MMS is non-commercial)
