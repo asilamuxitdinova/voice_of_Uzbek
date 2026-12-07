@@ -185,6 +185,13 @@ Score = average of the 1–5 manual scores over 20 prompts in `prompts_uz.txt`.
 | ElevenLabs eleven_v3 / v4 | Cloud API | Paid | Many voices | API key; text leaves the server |
 
 - Step 1 (ready, not run): `tts_baseline.py --model girl` against `--model mms` on the same sentences. The voice is now a setting everywhere: `--tts-model` / `--tts-speed` in `agent_demo.py` (or `TTS_MODEL` in the service file) and `--tts-model` in `voice_pipeline.py`. A fixed random seed keeps the voice identical between sentences.
+- **Step 1 result (2026-12-08):** the user listened to the female VITS voice: "still giving a robot vibe". Not good enough.
+- **Trying `openlimi/IndexTTS-2.5-Uzbek-TTS` next (user's pick, 2026-12-08).** Uzbek LoRA on IndexTTS-2.5: copies a voice from one short reference clip and has 8 emotion controls (happy, angry, sad, afraid, disgusted, melancholic, surprised, calm). `setup_indextts.sh` (two stages) and `tts_indextts.py` are written, not run.
+  - License: bilibili Model Use License. Commercial use is allowed below 100 million monthly users / RMB 1 billion revenue; keep the notices; don't use it to train other commercial AI models.
+  - Needs: ~6 GB GPU memory (per the card), Python 3.10–3.11 in its own uv environment, a reference voice clip from someone who agreed.
+  - ⚠️ Trust: published 2026-12-04 by an unknown author, 0 downloads, no samples or quality numbers. It ships pickled `.pt` checkpoints and needs an export script from a small third-party GitHub repo with no pinned version. Stage 1 of the setup prints what that script loads and runs, for review before stage 2 executes it.
+  - Unknown until measured: speed (it generates token by token, so it will be much slower than VITS), output sample rate, real quality.
+- **Decision (2026-12-08): keep every voice and let teammates' tests decide.** Nothing is removed. The demo can now load several voices at once (`TTS_MODEL=mms,girl`); testers pick one from a list on the page, each turn is logged with the voice used, and `demo_report.py` shows ratings per voice. IndexTTS runs in its own environment, so it joins this list only after its listening test passes.
 - Step 2 if the female VITS voice is still not good enough: Chatterbox (MIT) or the Qwen3-TTS models, which sound far more natural but are slower and need their own environment. GPU memory is tight next to Gemma 12B (13 GB) and GigaAM.
 
 ### 1.4 End-to-end pipeline

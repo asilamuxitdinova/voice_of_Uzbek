@@ -99,11 +99,16 @@ class Agent:
         print(f"Loading ASR: {asr_model}", flush=True)
         self.asr = load_asr(asr_model)
         print("Loading TTS ...", flush=True)
-        self.tts = UzbekTTS(tts_model, speed=tts_speed)
-        self.tts_label = voice_label(tts_model) + (f" x{tts_speed}" if tts_speed != 1.0 else "")
+        # Several voices can be loaded at once ("mms,girl"): testers pick one on the page and their
+        # ratings are logged per voice. The first one is the default.
+        self.voices = {}
+        for name in [n.strip() for n in tts_model.split(",") if n.strip()]:
+            self.voices[voice_label(name)] = UzbekTTS(name, speed=tts_speed)
+        self.tts_label = next(iter(self.voices))
         self.lock = threading.Lock()  # one request at a time on the GPU
         self.history = {}             # session id -> [messages]
-        self.tts.synth("salom")       # warm-up
+        for tts in self.voices.values():
+            tts.synth("salom")        # warm-up
 
     def info(self):
         asr = self.asr_name
@@ -111,6 +116,10 @@ class Agent:
             step = re.search(r"step=0*(\d+)", asr)
             asr = "GigaAM (fine-tuned" + (f", {step.group(1)} steps)" if step else ")")
         return {"asr": asr, "llm": self.llm, "tts": self.tts_label}
+
+    def voice(self, name: str) -> str:
+        """The tester's choice if it is a loaded voice, else the default."""
+        return name if name in self.voices else self.tts_label
 
 
     def log(self, name: str, record: dict):
@@ -130,14 +139,15 @@ class Agent:
             f.write(data)
         return name
 
-    def wav_b64(self, text: str):
+    def wav_b64(self, text: str, voice: str):
         """One piece of text -> WAV as base64, or None if the voice can't read it."""
         try:
-            wav, _ = self.tts.synth(text)
+            tts = self.voices[voice]
+            wav, _ = tts.synth(text)
         except ValueError:
             return None
         buf = io.BytesIO()
-        sf.write(buf, wav, self.tts.sr, format="WAV", subtype="PCM_16")
+        sf.write(buf, wav, tts.sr, format="WAV", subtype="PCM_16")
         return base64.b64encode(buf.getvalue()).decode()
 
     @staticmethod
@@ -157,7 +167,7 @@ class Agent:
         if buf.strip():
             yield buf
 
-    def answer_events(self, session: str, question: str, timings: dict, started: float, who: str = "",
+    def answer_events(self, session: str, question: str, timings: dict, started: float, voice: str, who: str = "",
                       audio_file: str = None, turn_id: str = None):
         """The answer as a stream of events, so the page can play sentence 1 while sentence 2 is
         still being written: question -> chunk (text + audio) ... -> done."""
@@ -176,7 +186,7 @@ class Agent:
                 if not re.search(r"\w", text):
                     continue
                 t = time.time()
-                audio = self.wav_b64(text)
+                audio = self.wav_b64(text, voice)
                 tts_time += time.time() - t
                 if first is None:
                     first = time.time() - started
@@ -191,10 +201,10 @@ class Agent:
         timings.update(first_audio=round(first or 0.0, 2), llm=round(time.time() - t0 - tts_time, 2),
                        tts=round(tts_time, 2), total=round(time.time() - started, 2))
         self.log("log", {"id": turn_id, "tester": who, "session": session, "audio_file": audio_file,
-                         "question": question, "answer": reply, "timings": timings, **self.info()})
+                         "question": question, "answer": reply, "timings": timings, **self.info(), "tts": voice})
         yield {"type": "done", "id": turn_id, "question": question, "answer": reply, "timings": timings}
 
-    def stream_audio(self, session: str, data: bytes, suffix: str, who: str = ""):
+    def stream_audio(self, session: str, data: bytes, suffix: str, who: str = "", voice: str = ""):
         turn_id = new_id()
         with self.lock:
             with tempfile.NamedTemporaryFile(suffix=suffix) as tmp:
@@ -209,11 +219,13 @@ class Agent:
             t0 = time.time()
             question = transcribe(self.asr, array, sr, 1)
             timings = {"audio": round(len(array) / sr, 1), "asr": round(time.time() - t0, 2)}
-            yield from self.answer_events(session, question, timings, t0, who, audio_file, turn_id)
+            yield from self.answer_events(session, question, timings, t0, self.voice(voice), who,
+                                          audio_file, turn_id)
 
-    def stream_text(self, session: str, text: str, who: str = ""):
+    def stream_text(self, session: str, text: str, who: str = "", voice: str = ""):
         with self.lock:
-            yield from self.answer_events(session, text.strip()[:1000], {"asr": 0.0}, time.time(), who)
+            yield from self.answer_events(session, text.strip()[:1000], {"asr": 0.0}, time.time(),
+                                          self.voice(voice), who)
 
 
 SUFFIX = {"audio/webm": ".webm", "audio/ogg": ".ogg", "audio/mp4": ".m4a", "audio/wav": ".wav",
@@ -235,7 +247,7 @@ def make_handler(agent: Agent, code: str):
 
         def do_GET(self):
             if self.path == "/info":
-                return self.send_json({**agent.info(), "code": bool(code)})
+                return self.send_json({**agent.info(), "code": bool(code), "voices": list(agent.voices)})
             if self.path in ("/", "/index.html"):
                 body = PAGE.encode()
                 self.send_response(200)
@@ -259,6 +271,7 @@ def make_handler(agent: Agent, code: str):
             if self.headers.get("X-Consent") != "1":
                 return self.send_json({"error": "Avval yozuvlar saqlanishiga rozilik bering."}, 403)
             who = re.sub(r"\s+", " ", unquote(self.headers.get("X-Name", "")))[:60].strip()
+            voice = self.headers.get("X-Voice", "")[:80]
             try:
                 if self.path == "/feedback":
                     fb = json.loads(data or b"{}")
@@ -271,9 +284,10 @@ def make_handler(agent: Agent, code: str):
                     return self.send_json({"ok": True})
                 if self.path == "/talk":
                     kind = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-                    events = agent.stream_audio(session, data, SUFFIX.get(kind, ".webm"), who)
+                    events = agent.stream_audio(session, data, SUFFIX.get(kind, ".webm"), who, voice)
                 elif self.path == "/text":
-                    events = agent.stream_text(session, str(json.loads(data or b"{}").get("text", "")), who)
+                    events = agent.stream_text(session, str(json.loads(data or b"{}").get("text", "")), who,
+                                               voice)
                 else:
                     return self.send_error(404)
                 first = next(events)  # runs upload checks + ASR; errors here still get a normal reply
@@ -387,6 +401,9 @@ PAGE = r"""<!doctype html>
   #gate .err { color:var(--rec); font-size:.9rem; min-height:1.3em; }
   .auto { display:flex; align-items:center; gap:6px; font-size:.85rem; color:var(--muted); cursor:pointer; }
   .auto input { width:16px; height:16px; }
+  .auto select { padding:4px 8px; border-radius:8px; border:1px solid var(--line); background:var(--card);
+                 color:var(--ink); font:inherit; }
+  [hidden] { display:none !important; }
   .btn { padding:9px 14px; border-radius:10px; border:1px solid var(--line); background:var(--card);
          color:var(--ink); font:inherit; cursor:pointer; white-space:nowrap; }
 </style>
@@ -422,6 +439,8 @@ PAGE = r"""<!doctype html>
   </button>
   <div id="status" role="status" aria-live="polite">Tayyor</div>
   <label class="auto"><input type="checkbox" id="auto" checked> Jim bo'lganimda avtomatik to'xtash</label>
+  <label class="auto" id="voicewrap" hidden>Ovozni tanlang:
+    <select id="voice"></select></label>
   <form id="form">
     <input type="text" id="text" placeholder="Yoki savolni yozing..." autocomplete="off" aria-label="Savolni yozing">
     <button class="btn" type="submit">Yuborish</button>
@@ -436,7 +455,8 @@ let recorder = null, chunks = [], stream = null, busy = false;
 let who = '', code = '';
 const store = { get(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } },
                 set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} } };
-const headers = extra => ({'X-Session': session, 'X-Code': code, 'X-Consent': '1',
+let voice = '';
+const headers = extra => ({'X-Session': session, 'X-Code': code, 'X-Consent': '1', 'X-Voice': voice,
                            'X-Name': encodeURIComponent(who), ...extra});
 
 $('who').value = store.get('who'); $('code').value = store.get('code');
@@ -459,6 +479,17 @@ fetch('/info').then(r => r.json()).then(m => {
     const c = document.createElement('span'); c.className = 'chip';
     const b = document.createElement('b'); b.textContent = m[key];
     c.append(label + ': ', b); $('models').append(c);
+    if (key === 'tts') b.id = 'voicename';
+  }
+  const voices = m.voices || [];
+  voice = voices.includes(store.get('voice')) ? store.get('voice') : (voices[0] || '');
+  if (voices.length > 1) {                 // several voices loaded: let the tester choose
+    for (const v of voices) $('voice').append(new Option(v, v));
+    $('voice').value = voice; $('voicename').textContent = voice;
+    $('voicewrap').hidden = false;
+    $('voice').onchange = () => {
+      voice = $('voice').value; store.set('voice', voice); $('voicename').textContent = voice;
+    };
   }
 });
 
@@ -660,7 +691,8 @@ def main():
                    help="ASR model or fine-tuned .ckpt (default: newest checkpoint, else base GigaAM)")
     p.add_argument("--llm", default=os.getenv("LLM_MODEL", "google/gemma-4-12b-it-qat-q4_0"))
     p.add_argument("--tts-model", default=os.getenv("TTS_MODEL", "mms"),
-                   help="voice: mms, girl, or a Hugging Face VITS model id (see tts_baseline.py)")
+                   help="voice: mms, girl, or a Hugging Face VITS model id (see tts_baseline.py). "
+                        "Several, comma-separated (mms,girl), let testers choose on the page")
     p.add_argument("--tts-speed", type=float, default=float(os.getenv("TTS_SPEED", "1.0")),
                    help="speaking rate (0.9 = a bit slower)")
     p.add_argument("--base-url", default=os.getenv("LLM_BASE_URL", "http://localhost:11435/v1"))

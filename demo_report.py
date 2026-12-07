@@ -86,15 +86,15 @@ def main():
     lines = ["# Demo test report", "",
              f"{len(turns)} turns from {len(alias)} testers, "
              f"{turns[0].get('time', '?')} to {turns[-1].get('time', '?')}.", ""]
-    lines += ["| ASR | LLM | Turns | Voice | Rated | Good | Bad | First audio s | ASR s | LLM s | TTS s | Total s |",
-              "|---|---|---|---|---|---|---|---|---|---|---|---|"]
-    for (asr, llm, _), rows in by_models.items():
+    lines += ["| ASR | LLM | Voice (TTS) | Turns | Spoken | Rated | Good | Bad | First audio s | ASR s | LLM s | TTS s | Total s |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    for (asr, llm, voice), rows in by_models.items():
         ratings = Counter(feedback.get(r["id"], {}).get("rating") for r in rows)
         t = [r.get("timings", {}) for r in rows]
         a, l, s = avg([x.get("asr") for x in t]), avg([x.get("llm") for x in t]), avg([x.get("tts") for x in t])
         # "first audio" = wait until the agent starts speaking (logged since answers are streamed)
         first = [x["first_audio"] for x in t if "first_audio" in x]
-        lines.append(f"| {asr} | {llm} | {len(rows)} | {sum(1 for r in rows if r.get('audio_file'))} | "
+        lines.append(f"| {asr} | {llm} | {voice} | {len(rows)} | {sum(1 for r in rows if r.get('audio_file'))} | "
                      f"{ratings['good'] + ratings['bad']} | {ratings['good']} | {ratings['bad']} | "
                      f"{f'{avg(first):.2f}' if first else '-'} | {a:.2f} | {l:.2f} | {s:.2f} | {a + l + s:.2f} |")
 
