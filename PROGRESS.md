@@ -324,6 +324,11 @@ Training datasets also have their own licenses (see the dataset table). A model 
 
 - **First end-to-end run with the fine-tuned GigaAM + Gemma 4 12B + MMS worked** after thinking was switched off. The user judged the answer "really good". Timings not recorded yet.
 - **`agent_demo.py` added:** a browser page to show the agent to others (microphone → ASR → LLM → TTS → audio, with per-stage timings, a short conversation memory and a typed-question fallback). It uses only the standard library for the web part. Reached through `ssh -L 7860:localhost:7860 kronk`, because browsers only allow the microphone on localhost or https. Not run yet.
+- **Tester round planned (2026-12-07):** the user will share a demo link with groupmates, keep their recordings and logs with their agreement, and collect opinions to guide improvements.
+  - The demo now asks for a name, an access code and agreement before the first question. It saves each recording, the recognized text, the answer, timings and the running models to `demo_logs/` (ignored by git), plus a good/bad rating and a comment per answer.
+  - `demo_report.py` summarizes ratings and timings per model version, lists the bad answers, and can delete one tester's data.
+  - Public link: an https tunnel (Cloudflare quick tunnel) to port 7860, protected by the access code. Not set up or run yet.
+  - Testers' comments on "what I really said" double as ASR references for real speech.
 - Plan: keep the demo as the showcase and swap in better models (`--asr-model`, `--llm`) as they improve.
 - ⚠️ The demo voice is MMS (non-commercial license): fine for internal demos, not for a product.
 

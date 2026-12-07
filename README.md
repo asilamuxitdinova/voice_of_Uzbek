@@ -218,17 +218,45 @@ Same FLEURS / fair-WER scoring as the baseline, so the result compares directly 
 `agent_demo.py` is a small web page: press the microphone, ask in Uzbek, hear the answer.
 It chains ASR (newest fine-tuned GigaAM) → LLM (kronk) → TTS and shows the time of each stage.
 
-On the server (kronk running, venv active, inside tmux):
+**1. Start it** on the server (kronk running, venv active, inside tmux):
 
     python agent_demo.py
 
-On your PC (the browser only allows the microphone on localhost, so tunnel the port):
+It prints an **access code**. Testers need it, so strangers who find the link can't use the GPU.
+Set your own with `--code something`. Other options: `--llm <kronk model>`,
+`--asr-model <model or .ckpt>`.
 
-    ssh -L 7860:localhost:7860 kronk
+**2a. Only you:** on your PC run `ssh -L 7860:localhost:7860 kronk`, then open http://localhost:7860.
 
-Then open http://localhost:7860. Options: `--llm <kronk model>`, `--asr-model <model or .ckpt>`.
-To show an improved model, stop the demo and start it with the new model. The page shows which
-models are running.
+**2b. A link for testers.** Browsers allow the microphone only on https, so the port needs an
+https tunnel. Cloudflare's free quick tunnel needs no account. On the server, in a second tmux
+window (download once):
+
+    curl -L -o cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
+    chmod +x cloudflared
+    ./cloudflared tunnel --url http://localhost:7860
+
+It prints a link like `https://something.trycloudflare.com`. Send testers the link and the access
+code. The link works while that window is running and changes at every restart. This makes the
+demo reachable from the internet, so ask the server's owner first, and stop the tunnel (Ctrl+C)
+when the test round is over.
+
+**3. What testers see and what is saved.** Before the first question the page asks for a name
+and the access code, and for agreement that recordings are saved. Each answer has "Yaxshi" /
+"Yomon" buttons and a comment box ("what did you really say?"). Everything goes to `demo_logs/`
+(ignored by git, because voices are personal data):
+
+    demo_logs/audio/<id>.webm     the tester's recording
+    demo_logs/log.jsonl           tester, recognized question, answer, timings, models
+    demo_logs/feedback.jsonl      rating and comment per answer
+
+**4. Read the results:**
+
+    python demo_report.py                  # summary + results/demo_report.md (text only, no names)
+    python demo_report.py --delete "Ism"   # remove one tester's data if they ask
+
+To show an improved model, stop the demo and start it with the new model. The page and the logs
+record which models were running, so the report compares versions.
 
 ## Next phases
 3. QLoRA fine-tune the best LLM on domain dialogs → GGUF → kronk

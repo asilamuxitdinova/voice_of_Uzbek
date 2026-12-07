@@ -8,25 +8,37 @@ On the server (kronk must be running, venv active; run it inside tmux):
     python agent_demo.py --llm google/gemma-4-E4B_q4_0-it          # another LLM
     python agent_demo.py --asr-model ai-sage/GigaAM-Multilingual   # another ASR (default: newest
                                                                    # fine-tuned checkpoint)
-On your PC (browsers only allow the microphone on localhost or https, so tunnel the port):
-    ssh -L 7860:localhost:7860 kronk
-    then open http://localhost:7860
+Only you, on your PC (browsers allow the microphone only on localhost or https):
+    ssh -L 7860:localhost:7860 kronk      then open http://localhost:7860
+
+A link for testers: see "Demo" in README.md (an https tunnel to this port).
+
+Testers type their name and the access code printed at start, and must agree that their
+recordings are saved. Everything is kept in demo_logs/ (never committed):
+    demo_logs/audio/<id>.webm   what the tester said
+    demo_logs/log.jsonl         id, tester, question (ASR), answer, timings, models
+    demo_logs/feedback.jsonl    id, tester, rating (good/bad), comment / what they really said
+Summary: python demo_report.py
 
 Uses only the Python standard library for the web part - nothing new to install.
 To show an improved model later: stop the demo (Ctrl+C) and start it with the new --asr-model /
---llm. The page shows which models are running.
+--llm. The page and the logs show which models were running.
 """
 import argparse
 import base64
 import glob
+import hmac
 import io
 import json
 import os
 import re
+import secrets
+import shutil
 import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import unquote
 
 import requests
 import soundfile as sf
@@ -40,6 +52,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 BASE_ASR = "ai-sage/GigaAM-Multilingual"
 MAX_UPLOAD = 25 * 1024 * 1024
 MAX_TURNS = 6  # question/answer pairs remembered per conversation
+MAX_SECONDS = 60  # longest question accepted
+MIN_FREE_GB = 5   # stop saving recordings when the disk gets this full
 
 SYSTEM = (
     "Siz o'zbek tilida gaplashadigan ovozli yordamchisiz. Faqat o'zbek tilida, lotin yozuvida "
@@ -64,9 +78,17 @@ def clean_for_speech(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def new_id() -> str:
+    return time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(3)
+
+
 class Agent:
-    def __init__(self, asr_model: str, llm: str, base_url: str, max_tokens: int):
+    def __init__(self, asr_model: str, llm: str, base_url: str, max_tokens: int, log_dir: str = None):
         self.asr_name, self.llm, self.base, self.max_tokens = asr_model, llm, base_url.rstrip("/"), max_tokens
+        self.log_dir = log_dir
+        self.log_lock = threading.Lock()
+        if log_dir:
+            os.makedirs(os.path.join(log_dir, "audio"), exist_ok=True)
         print(f"Loading ASR: {asr_model}", flush=True)
         self.asr = load_asr(asr_model)
         print("Loading TTS ...", flush=True)
@@ -81,6 +103,24 @@ class Agent:
             step = re.search(r"step=0*(\d+)", asr)
             asr = "GigaAM (fine-tuned" + (f", {step.group(1)} steps)" if step else ")")
         return {"asr": asr, "llm": self.llm, "tts": "MMS Uzbek"}
+
+
+    def log(self, name: str, record: dict):
+        """Append one JSON line to <log_dir>/<name>.jsonl."""
+        if not self.log_dir:
+            return
+        record = {"time": time.strftime("%Y-%m-%d %H:%M:%S"), **record}
+        with self.log_lock, open(os.path.join(self.log_dir, name + ".jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+    def save_audio(self, turn_id: str, data: bytes, suffix: str):
+        """Keep the tester's recording (they agreed on the page). Returns the file name or None."""
+        if not self.log_dir or shutil.disk_usage(self.log_dir).free < MIN_FREE_GB * 1e9:
+            return None
+        name = turn_id + suffix
+        with open(os.path.join(self.log_dir, "audio", name), "wb") as f:
+            f.write(data)
+        return name
 
     def speak(self, text: str):
         """Text -> (wav bytes as base64, sample rate). Sentence by sentence: steadier on long text."""
@@ -100,7 +140,9 @@ class Agent:
         sf.write(buf, np.concatenate(chunks), self.tts.sr, format="WAV", subtype="PCM_16")
         return base64.b64encode(buf.getvalue()).decode()
 
-    def answer(self, session: str, question: str, timings: dict):
+    def answer(self, session: str, question: str, timings: dict, who: str = "", audio_file: str = None,
+               turn_id: str = None):
+        turn_id = turn_id or new_id()
         t0 = time.time()
         if not question.strip():
             reply = NOT_HEARD
@@ -114,9 +156,12 @@ class Agent:
         t1 = time.time()
         audio = self.speak(reply)
         timings.update(llm=round(t1 - t0, 2), tts=round(time.time() - t1, 2))
-        return {"question": question, "answer": reply, "audio": audio, "timings": timings}
+        self.log("log", {"id": turn_id, "tester": who, "session": session, "audio_file": audio_file,
+                         "question": question, "answer": reply, "timings": timings, **self.info()})
+        return {"id": turn_id, "question": question, "answer": reply, "audio": audio, "timings": timings}
 
-    def from_audio(self, session: str, data: bytes, suffix: str):
+    def from_audio(self, session: str, data: bytes, suffix: str, who: str = ""):
+        turn_id = new_id()
         with self.lock:
             with tempfile.NamedTemporaryFile(suffix=suffix) as tmp:
                 tmp.write(data)
@@ -124,21 +169,24 @@ class Agent:
                 array, sr = load_audio(tmp.name)
             if len(array) < sr * 0.3:
                 raise ValueError("Yozuv juda qisqa. Tugmani bosib, savolingizni ayting.")
+            if len(array) > sr * MAX_SECONDS:
+                raise ValueError(f"Yozuv juda uzun. {MAX_SECONDS} soniyadan qisqa savol bering.")
+            audio_file = self.save_audio(turn_id, data, suffix)
             t0 = time.time()
             question = transcribe(self.asr, array, sr, 1)
             timings = {"audio": round(len(array) / sr, 1), "asr": round(time.time() - t0, 2)}
-            return self.answer(session, question, timings)
+            return self.answer(session, question, timings, who, audio_file, turn_id)
 
-    def from_text(self, session: str, text: str):
+    def from_text(self, session: str, text: str, who: str = ""):
         with self.lock:
-            return self.answer(session, text.strip(), {"asr": 0.0})
+            return self.answer(session, text.strip()[:1000], {"asr": 0.0}, who)
 
 
 SUFFIX = {"audio/webm": ".webm", "audio/ogg": ".ogg", "audio/mp4": ".m4a", "audio/wav": ".wav",
           "audio/x-wav": ".wav", "audio/mpeg": ".mp3", "audio/aac": ".aac"}
 
 
-def make_handler(agent: Agent):
+def make_handler(agent: Agent, code: str):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):  # quieter log: one line per talk request, printed below
             pass
@@ -153,7 +201,7 @@ def make_handler(agent: Agent):
 
         def do_GET(self):
             if self.path == "/info":
-                return self.send_json(agent.info())
+                return self.send_json({**agent.info(), "code": bool(code)})
             if self.path in ("/", "/index.html"):
                 body = PAGE.encode()
                 self.send_response(200)
@@ -169,15 +217,29 @@ def make_handler(agent: Agent):
             if length > MAX_UPLOAD:
                 return self.send_json({"error": "Yozuv juda katta."}, 413)
             data = self.rfile.read(length)
+            if code and not hmac.compare_digest(self.headers.get("X-Code", "").encode(), code.encode()):
+                time.sleep(1)  # slows down guessing
+                return self.send_json({"error": "Kirish kodi noto'g'ri."}, 401)
+            if self.path == "/check":
+                return self.send_json({"ok": True})
+            if self.headers.get("X-Consent") != "1":
+                return self.send_json({"error": "Avval yozuvlar saqlanishiga rozilik bering."}, 403)
+            who = re.sub(r"\s+", " ", unquote(self.headers.get("X-Name", "")))[:60].strip()
             try:
+                if self.path == "/feedback":
+                    fb = json.loads(data or b"{}")
+                    agent.log("feedback", {"id": str(fb.get("id", ""))[:40], "tester": who,
+                                           "rating": str(fb.get("rating", ""))[:10],
+                                           "comment": str(fb.get("comment", ""))[:1000]})
+                    return self.send_json({"ok": True})
                 if self.path == "/reset":
                     agent.history.pop(session, None)
                     return self.send_json({"ok": True})
                 if self.path == "/talk":
                     kind = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-                    result = agent.from_audio(session, data, SUFFIX.get(kind, ".webm"))
+                    result = agent.from_audio(session, data, SUFFIX.get(kind, ".webm"), who)
                 elif self.path == "/text":
-                    result = agent.from_text(session, json.loads(data or b"{}").get("text", ""))
+                    result = agent.from_text(session, str(json.loads(data or b"{}").get("text", "")), who)
                 else:
                     return self.send_error(404)
             except ValueError as e:
@@ -189,7 +251,7 @@ def make_handler(agent: Agent):
                 print(f"Request failed: {type(e).__name__}: {e}", flush=True)
                 return self.send_json({"error": "Xatolik yuz berdi. Qaytadan urinib ko'ring."}, 500)
             t = result["timings"]
-            print(f"Q: {result['question']}\nA: {result['answer']}\n   "
+            print(f"[{who or '?'}] Q: {result['question']}\nA: {result['answer']}\n   "
                   f"ASR {t.get('asr')}s | LLM {t.get('llm')}s | TTS {t.get('tts')}s", flush=True)
             self.send_json(result)
 
@@ -246,11 +308,44 @@ PAGE = r"""<!doctype html>
   form { display:flex; gap:8px; width:100%; }
   input[type=text] { flex:1; min-width:0; padding:9px 12px; border-radius:10px; border:1px solid var(--line);
          background:var(--card); color:var(--ink); font:inherit; }
+  .fb { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; align-items:center; }
+  .fb button { background:none; border:1px solid var(--line); color:var(--ink); border-radius:999px;
+               padding:2px 10px; font-size:.8rem; cursor:pointer; }
+  .fb button.on { background:var(--accent); color:var(--accent-ink); border-color:transparent; }
+  .fb input { flex:1 1 180px; min-width:0; padding:4px 10px; border-radius:999px; border:1px solid var(--line);
+              background:var(--bg); color:var(--ink); font:inherit; font-size:.85rem; }
+  .fb .ok { font-size:.8rem; color:var(--muted); }
+  #gate { position:fixed; inset:0; background:var(--bg); z-index:10; display:grid; place-items:center;
+          padding:16px; overflow:auto; }
+  #gate .box { max-width:460px; width:100%; background:var(--card); border:1px solid var(--line);
+               border-radius:16px; padding:22px; display:flex; flex-direction:column; gap:12px; }
+  #gate h2 { margin:0; font-size:1.25rem; }
+  #gate p { margin:0; color:var(--muted); font-size:.92rem; }
+  #gate label { font-size:.85rem; color:var(--muted); display:flex; flex-direction:column; gap:4px; }
+  #gate label.check { flex-direction:row; align-items:flex-start; gap:8px; color:var(--ink); font-size:.92rem; }
+  #gate input[type=checkbox] { margin-top:4px; width:18px; height:18px; flex:none; }
+  #gate .go { background:var(--accent); color:var(--accent-ink); border:none; font-weight:600; }
+  #gate .err { color:var(--rec); font-size:.9rem; min-height:1.3em; }
   .btn { padding:9px 14px; border-radius:10px; border:1px solid var(--line); background:var(--card);
          color:var(--ink); font:inherit; cursor:pointer; white-space:nowrap; }
 </style>
 </head>
 <body>
+<div id="gate"><form class="box" id="gateform">
+  <h2>O'zbek ovozli yordamchi: sinov</h2>
+  <p>Bu sinov versiyasi. Ovozli yozuvlaringiz, savollaringiz matni, yordamchining javoblari va
+     sizning baholaringiz modelni yaxshilash uchun serverda saqlanadi va faqat loyiha jamoasi
+     tomonidan ishlatiladi. Parol, karta yoki telefon raqami kabi shaxsiy ma'lumotlarni aytmang.
+     Yozuvlaringizni o'chirishni istasangiz, tashkilotchiga ayting.</p>
+  <label>Ismingiz
+    <input type="text" id="who" maxlength="60" required autocomplete="name"></label>
+  <label id="codewrap">Kirish kodi
+    <input type="text" id="code" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+  <label class="check"><input type="checkbox" id="agree" required>
+    <span>Yozuvlarim saqlanishiga va modelni yaxshilash uchun ishlatilishiga roziman.</span></label>
+  <div class="err" id="gateerr" role="alert"></div>
+  <button class="btn go" type="submit">Boshlash</button>
+</form></div>
 <main>
   <h1>O'zbek ovozli yordamchi</h1>
   <p class="sub">Mikrofon tugmasini bosing, savolingizni o'zbek tilida ayting, yana bir marta bosing.</p>
@@ -275,8 +370,28 @@ const $ = id => document.getElementById(id);
 const session = Math.random().toString(36).slice(2) + Date.now().toString(36);
 const player = new Audio();
 let recorder = null, chunks = [], stream = null, busy = false;
+let who = '', code = '';
+const store = { get(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } },
+                set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} } };
+const headers = extra => ({'X-Session': session, 'X-Code': code, 'X-Consent': '1',
+                           'X-Name': encodeURIComponent(who), ...extra});
+
+$('who').value = store.get('who'); $('code').value = store.get('code');
+$('gateform').onsubmit = async e => {
+  e.preventDefault();
+  who = $('who').value.trim(); code = $('code').value.trim();
+  if (!who || !$('agree').checked) return;
+  $('gateerr').textContent = '';
+  try {
+    const r = await fetch('/check', {method: 'POST', headers: headers({})});
+    if (!r.ok) { $('gateerr').textContent = (await r.json()).error || 'Xatolik'; return; }
+  } catch (err) { $('gateerr').textContent = 'Serverga ulanib bo\'lmadi'; return; }
+  store.set('who', who); store.set('code', code);
+  $('gate').remove();
+};
 
 fetch('/info').then(r => r.json()).then(m => {
+  if (!m.code) $('codewrap').remove();
   for (const [label, key] of [['Eshitish', 'asr'], ['Fikrlash', 'llm'], ['Ovoz', 'tts']]) {
     const c = document.createElement('span'); c.className = 'chip';
     const b = document.createElement('b'); b.textContent = m[key];
@@ -311,14 +426,42 @@ function show(res) {
       const b = document.createElement('button'); b.className = 'replay'; b.type = 'button';
       b.textContent = 'Qayta eshitish'; b.onclick = () => play(res.audio); d.append(b);
     }
+    d.append(feedback(res.id));
   });
   if (res.audio) play(res.audio);
+}
+
+function feedback(id) {
+  const box = document.createElement('div'); box.className = 'fb';
+  const good = document.createElement('button'), bad = document.createElement('button');
+  const note = document.createElement('input'), save = document.createElement('button');
+  const ok = document.createElement('span'); ok.className = 'ok';
+  let rating = '';
+  good.type = bad.type = save.type = 'button';
+  good.textContent = 'Yaxshi'; bad.textContent = 'Yomon'; save.textContent = 'Yuborish';
+  note.type = 'text'; note.maxLength = 1000;
+  note.placeholder = 'Izoh yoki aslida nima degansiz';
+  note.setAttribute('aria-label', 'Izoh yoki aslida nima degansiz');
+  const post = async () => {
+    if (!rating && !note.value.trim()) return;
+    try {
+      await fetch('/feedback', {method: 'POST', headers: headers({'Content-Type': 'application/json'}),
+                                body: JSON.stringify({id, rating, comment: note.value.trim()})});
+      ok.textContent = 'Rahmat!';
+    } catch (e) { ok.textContent = 'Yuborilmadi'; }
+  };
+  const pick = (r, on, off) => () => { rating = r; on.classList.add('on'); off.classList.remove('on'); post(); };
+  good.onclick = pick('good', good, bad); bad.onclick = pick('bad', bad, good);
+  save.onclick = post;
+  note.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); post(); } };
+  box.append(good, bad, note, save, ok);
+  return box;
 }
 
 async function send(path, body, type) {
   setBusy(true); status('Javob tayyorlanmoqda...');
   try {
-    const r = await fetch(path, {method: 'POST', body, headers: {'Content-Type': type, 'X-Session': session}});
+    const r = await fetch(path, {method: 'POST', body, headers: headers({'Content-Type': type})});
     const res = await r.json();
     if (!r.ok) throw new Error(res.error || 'Xatolik');
     show(res); status('Tayyor');
@@ -356,7 +499,7 @@ $('form').onsubmit = e => {
 };
 
 $('reset').onclick = async () => {
-  await fetch('/reset', {method: 'POST', headers: {'X-Session': session}});
+  await fetch('/reset', {method: 'POST', headers: headers({})});
   $('log').innerHTML = '<div class="empty" id="empty">Suhbat hali boshlanmadi.</div>';
   player.pause(); status('Tayyor');
 };
@@ -374,6 +517,11 @@ def main():
     p.add_argument("--base-url", default=os.getenv("LLM_BASE_URL", "http://localhost:11435/v1"))
     p.add_argument("--max-tokens", type=int, default=160, help="answer length limit (short = faster)")
     p.add_argument("--port", type=int, default=7860)
+    p.add_argument("--code", default=os.getenv("DEMO_CODE"),
+                   help="access code testers must type (default: a random one, printed at start)")
+    p.add_argument("--no-code", action="store_true", help="no access code (only for use through ssh -L)")
+    p.add_argument("--log-dir", default="demo_logs",
+                   help="where recordings, questions, answers and feedback are saved ('' = save nothing)")
     p.add_argument("--host", default="127.0.0.1",
                    help="127.0.0.1 = reachable only through the ssh tunnel (recommended)")
     args = p.parse_args()
@@ -386,12 +534,17 @@ def main():
     if args.llm not in models:
         raise SystemExit(f"LLM {args.llm!r} is not on kronk. Choose with --llm:\n  " + "\n  ".join(models))
 
-    agent = Agent(asr_model, args.llm, args.base_url, args.max_tokens)
+    code = "" if args.no_code else (args.code or secrets.token_urlsafe(6))
+    agent = Agent(asr_model, args.llm, args.base_url, args.max_tokens, args.log_dir or None)
     print("Warming up the LLM (kronk loads it on first use) ...", flush=True)
+    log_dir, agent.log_dir = agent.log_dir, None  # the warm-up is not a tester: keep it out of the logs
     agent.from_text("warmup", "Salom")
     agent.history.clear()
+    agent.log_dir = log_dir
 
-    server = ThreadingHTTPServer((args.host, args.port), make_handler(agent))
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(agent, code))
+    print(f"\nAccess code for testers: {code or '(none)'}\n"
+          f"Saving recordings and logs to: {os.path.abspath(log_dir) if log_dir else '(nothing is saved)'}")
     print(f"\nReady: {agent.info()}\n"
           f"On your PC run:   ssh -L {args.port}:localhost:{args.port} kronk\n"
           f"then open:        http://localhost:{args.port}\n(Ctrl+C to stop)", flush=True)

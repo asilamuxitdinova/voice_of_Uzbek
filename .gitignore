@@ -19,3 +19,9 @@ checkpoints/
 # Phase 2 training
 third_party/
 checkpoints/
+
+# demo: testers' recordings and logs (personal data) and the tunnel binary - never commit
+demo_logs/
+cloudflared
+*.webm
+*.m4a
