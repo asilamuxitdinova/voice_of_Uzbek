@@ -10,6 +10,7 @@ Usage:
 (kronk default: http://localhost:11435/v1; override with --base-url or LLM_BASE_URL)
 """
 import argparse
+import json
 import os
 import re
 import time
@@ -77,6 +78,31 @@ def chat(base: str, model: str, messages: list, max_tokens: int, think: bool = F
               f"completion_tokens={usage.get('completion_tokens')}, reasoning_tokens={reasoning}, "
               f"has reasoning_content={bool(choice['message'].get('reasoning_content'))}", flush=True)
     return answer, data
+
+
+def chat_stream(base: str, model: str, messages: list, max_tokens: int, think: bool = False):
+    """Like chat(), but yields the answer piece by piece while the LLM is still writing.
+
+    Lets the voice agent start speaking the first sentence before the rest exists.
+    """
+    body = {"model": model, "messages": messages, "max_tokens": max_tokens, "temperature": 0.3,
+            "stream": True}
+    if not think:
+        body["enable_thinking"] = False
+    with requests.post(f"{base}/chat/completions", json=body, stream=True, timeout=300) as r:
+        r.raise_for_status()
+        for line in r.iter_lines():
+            if not line.startswith(b"data:"):
+                continue
+            payload = line[5:].strip()
+            if payload == b"[DONE]":
+                break
+            try:
+                delta = json.loads(payload)["choices"][0].get("delta", {}).get("content")
+            except (ValueError, KeyError, IndexError):
+                continue
+            if delta:
+                yield delta
 
 
 def pick_model(base_url: str) -> str:

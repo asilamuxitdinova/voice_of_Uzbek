@@ -329,6 +329,9 @@ Training datasets also have their own licenses (see the dataset table). A model 
   - `demo_report.py` summarizes ratings and timings per model version, lists the bad answers, and can delete one tester's data.
   - Public link: an https tunnel (Cloudflare quick tunnel) to port 7860, protected by the access code. Not set up or run yet.
   - Testers' comments on "what I really said" double as ASR references for real speech.
+- **Demo is live (2026-12-07):** runs as the systemd service `uzbek-agent` on port 7860. Domain `uzvoice.sukoon.uz` goes through the server's existing **nginx** (`/etc/nginx/conf.d/uzvoice.conf`), not Caddy: nginx already owned port 80, so Caddy could not start and the domain first showed the other site hosted there. Caddy is disabled.
+- **Latency work (2026-12-07): the user finds the delay too long.** The demo waited for the whole LLM answer and the whole audio before playing anything. Now the answer is **streamed**: the LLM output is cut into sentences, each sentence is voiced and sent at once, and the page plays them in order. The wait is now "time to first audio" (ASR + first sentence + its audio) instead of the full answer. Logged as `first_audio` and shown in `demo_report.py`. Not run yet; no before/after numbers yet.
+  - Next latency options, in order: a faster LLM (`gemma-4-E4B`, about 2× the tokens per second of the 12B), shorter answers, then automatic end-of-speech detection so testers don't have to press stop.
 - Plan: keep the demo as the showcase and swap in better models (`--asr-model`, `--llm`) as they improve.
 - ⚠️ The demo voice is MMS (non-commercial license): fine for internal demos, not for a product.
 

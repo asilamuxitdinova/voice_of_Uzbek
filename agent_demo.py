@@ -44,7 +44,7 @@ import requests
 import soundfile as sf
 
 from asr_baseline import load_asr, load_audio, transcribe
-from llm_baseline import chat
+from llm_baseline import chat_stream
 from tts_baseline import UzbekTTS
 from uz_text import numbers_to_words
 
@@ -54,6 +54,12 @@ MAX_UPLOAD = 25 * 1024 * 1024
 MAX_TURNS = 6  # question/answer pairs remembered per conversation
 MAX_SECONDS = 60  # longest question accepted
 MIN_FREE_GB = 5   # stop saving recordings when the disk gets this full
+
+# The answer is spoken sentence by sentence while the LLM is still writing the rest.
+SENTENCE_END = re.compile(r"[.!?…]+[\"')»]*\s+")
+CLAUSE_END = re.compile(r"[,;:]\s+")
+MIN_PIECE = 12    # characters; shorter pieces are joined to the next one ("Ha. ..." sounds choppy)
+LONG_PIECE = 140  # characters without a sentence end before we cut at a comma instead
 
 SYSTEM = (
     "Siz o'zbek tilida gaplashadigan ovozli yordamchisiz. Faqat o'zbek tilida, lotin yozuvida "
@@ -122,45 +128,71 @@ class Agent:
             f.write(data)
         return name
 
-    def speak(self, text: str):
-        """Text -> (wav bytes as base64, sample rate). Sentence by sentence: steadier on long text."""
-        import numpy as np
-
-        parts = [p for p in re.split(r"(?<=[.!?])\s+", text) if re.search(r"\w", p)]
-        chunks = []
-        for part in parts or [text]:
-            try:
-                wav, _ = self.tts.synth(part)
-            except ValueError:  # nothing readable in this piece
-                continue
-            chunks += [wav, np.zeros(int(self.tts.sr * 0.15), dtype=wav.dtype)]
-        if not chunks:
+    def wav_b64(self, text: str):
+        """One piece of text -> WAV as base64, or None if the voice can't read it."""
+        try:
+            wav, _ = self.tts.synth(text)
+        except ValueError:
             return None
         buf = io.BytesIO()
-        sf.write(buf, np.concatenate(chunks), self.tts.sr, format="WAV", subtype="PCM_16")
+        sf.write(buf, wav, self.tts.sr, format="WAV", subtype="PCM_16")
         return base64.b64encode(buf.getvalue()).decode()
 
-    def answer(self, session: str, question: str, timings: dict, who: str = "", audio_file: str = None,
-               turn_id: str = None):
+    @staticmethod
+    def sentences(deltas):
+        """LLM text pieces -> whole sentences, each yielded as soon as it is complete."""
+        buf = ""
+        for delta in deltas:
+            buf += delta
+            while True:
+                m = SENTENCE_END.search(buf, MIN_PIECE)
+                if not m and len(buf) > LONG_PIECE:  # no full stop for a long time: cut at a comma
+                    m = CLAUSE_END.search(buf, MIN_PIECE)
+                if not m:
+                    break
+                yield buf[:m.end()]
+                buf = buf[m.end():]
+        if buf.strip():
+            yield buf
+
+    def answer_events(self, session: str, question: str, timings: dict, started: float, who: str = "",
+                      audio_file: str = None, turn_id: str = None):
+        """The answer as a stream of events, so the page can play sentence 1 while sentence 2 is
+        still being written: question -> chunk (text + audio) ... -> done."""
         turn_id = turn_id or new_id()
-        t0 = time.time()
-        if not question.strip():
-            reply = NOT_HEARD
-        else:
+        yield {"type": "question", "id": turn_id, "question": question}
+        t0, tts_time, first, pieces = time.time(), 0.0, None, []
+        if question.strip():
             past = self.history.setdefault(session, [])
             messages = [{"role": "system", "content": SYSTEM}] + past + [{"role": "user", "content": question}]
-            reply, _ = chat(self.base, self.llm, messages, self.max_tokens)
-            reply = clean_for_speech(reply) or NOT_HEARD
+            source = self.sentences(chat_stream(self.base, self.llm, messages, self.max_tokens))
+        else:
+            source = [NOT_HEARD]
+        for attempt in (source, [NOT_HEARD]):  # second round only if the LLM said nothing usable
+            for raw in attempt:
+                text = clean_for_speech(raw)
+                if not re.search(r"\w", text):
+                    continue
+                t = time.time()
+                audio = self.wav_b64(text)
+                tts_time += time.time() - t
+                if first is None:
+                    first = time.time() - started
+                pieces.append(text)
+                yield {"type": "chunk", "text": text, "audio": audio}
+            if pieces:
+                break
+        reply = " ".join(pieces)
+        if question.strip():
             past += [{"role": "user", "content": question}, {"role": "assistant", "content": reply}]
             del past[:-2 * MAX_TURNS]
-        t1 = time.time()
-        audio = self.speak(reply)
-        timings.update(llm=round(t1 - t0, 2), tts=round(time.time() - t1, 2))
+        timings.update(first_audio=round(first or 0.0, 2), llm=round(time.time() - t0 - tts_time, 2),
+                       tts=round(tts_time, 2), total=round(time.time() - started, 2))
         self.log("log", {"id": turn_id, "tester": who, "session": session, "audio_file": audio_file,
                          "question": question, "answer": reply, "timings": timings, **self.info()})
-        return {"id": turn_id, "question": question, "answer": reply, "audio": audio, "timings": timings}
+        yield {"type": "done", "id": turn_id, "question": question, "answer": reply, "timings": timings}
 
-    def from_audio(self, session: str, data: bytes, suffix: str, who: str = ""):
+    def stream_audio(self, session: str, data: bytes, suffix: str, who: str = ""):
         turn_id = new_id()
         with self.lock:
             with tempfile.NamedTemporaryFile(suffix=suffix) as tmp:
@@ -175,11 +207,11 @@ class Agent:
             t0 = time.time()
             question = transcribe(self.asr, array, sr, 1)
             timings = {"audio": round(len(array) / sr, 1), "asr": round(time.time() - t0, 2)}
-            return self.answer(session, question, timings, who, audio_file, turn_id)
+            yield from self.answer_events(session, question, timings, t0, who, audio_file, turn_id)
 
-    def from_text(self, session: str, text: str, who: str = ""):
+    def stream_text(self, session: str, text: str, who: str = ""):
         with self.lock:
-            return self.answer(session, text.strip()[:1000], {"asr": 0.0}, who)
+            yield from self.answer_events(session, text.strip()[:1000], {"asr": 0.0}, time.time(), who)
 
 
 SUFFIX = {"audio/webm": ".webm", "audio/ogg": ".ogg", "audio/mp4": ".m4a", "audio/wav": ".wav",
@@ -237,23 +269,48 @@ def make_handler(agent: Agent, code: str):
                     return self.send_json({"ok": True})
                 if self.path == "/talk":
                     kind = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-                    result = agent.from_audio(session, data, SUFFIX.get(kind, ".webm"), who)
+                    events = agent.stream_audio(session, data, SUFFIX.get(kind, ".webm"), who)
                 elif self.path == "/text":
-                    result = agent.from_text(session, str(json.loads(data or b"{}").get("text", "")), who)
+                    events = agent.stream_text(session, str(json.loads(data or b"{}").get("text", "")), who)
                 else:
                     return self.send_error(404)
+                first = next(events)  # runs upload checks + ASR; errors here still get a normal reply
             except ValueError as e:
                 return self.send_json({"error": str(e)}, 400)
-            except requests.RequestException as e:
-                print(f"LLM request failed: {e}", flush=True)
-                return self.send_json({"error": "LLM serveriga ulanib bo'lmadi (kronk ishlayaptimi?)."}, 502)
             except (Exception, SystemExit) as e:  # load_audio raises SystemExit on undecodable audio
                 print(f"Request failed: {type(e).__name__}: {e}", flush=True)
                 return self.send_json({"error": "Xatolik yuz berdi. Qaytadan urinib ko'ring."}, 500)
-            t = result["timings"]
-            print(f"[{who or '?'}] Q: {result['question']}\nA: {result['answer']}\n   "
-                  f"ASR {t.get('asr')}s | LLM {t.get('llm')}s | TTS {t.get('tts')}s", flush=True)
-            self.send_json(result)
+
+            # From here the answer is streamed: one JSON object per line, sent as soon as it exists.
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("X-Accel-Buffering", "no")  # tells nginx not to hold the stream back
+            self.end_headers()
+
+            def emit(event):
+                self.wfile.write((json.dumps(event, ensure_ascii=False) + "\n").encode())
+                self.wfile.flush()
+
+            try:
+                emit(first)
+                for event in events:
+                    emit(event)
+                    if event["type"] == "done":
+                        t = event["timings"]
+                        print(f"[{who or '?'}] Q: {event['question']}\nA: {event['answer']}\n   "
+                              f"first audio {t.get('first_audio')}s | ASR {t.get('asr')}s | LLM {t.get('llm')}s"
+                              f" | TTS {t.get('tts')}s | total {t.get('total')}s", flush=True)
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # the tester closed the page mid-answer
+            except requests.RequestException as e:
+                print(f"LLM request failed: {e}", flush=True)
+                emit({"type": "error", "error": "LLM serveriga ulanib bo'lmadi (kronk ishlayaptimi?)."})
+            except Exception as e:
+                print(f"Request failed: {type(e).__name__}: {e}", flush=True)
+                emit({"type": "error", "error": "Xatolik yuz berdi. Qaytadan urinib ko'ring."})
+            finally:
+                events.close()  # releases the GPU lock even if the tester left
 
     return Handler
 
@@ -413,22 +470,45 @@ function add(who, text, extra) {
   d.scrollIntoView({behavior: 'smooth', block: 'end'});
 }
 
-function play(b64) { player.src = 'data:audio/wav;base64,' + b64; player.play().catch(() => {}); }
+// Audio arrives sentence by sentence; play the pieces one after another without gaps in order.
+let queue = [], playing = false;
+function playNext() {
+  if (!queue.length) { playing = false; return; }
+  playing = true;
+  player.src = 'data:audio/wav;base64,' + queue.shift();
+  player.play().catch(() => { playing = false; });
+}
+player.onended = playNext;
+function enqueue(b64) { queue.push(b64); if (!playing) playNext(); }
+function stopAudio() { queue = []; playing = false; player.pause(); }
 
-function show(res) {
-  add('Siz', res.question || '(eshitilmadi)');
-  add('Yordamchi', res.answer, d => {
-    const t = res.timings || {}, total = (t.asr || 0) + (t.llm || 0) + (t.tts || 0);
-    const s = document.createElement('span'); s.className = 'time';
-    s.textContent = `Eshitish ${t.asr ?? 0} s · Fikrlash ${t.llm ?? 0} s · Ovoz ${t.tts ?? 0} s · Jami ${total.toFixed(2)} s`;
-    d.append(s);
-    if (res.audio) {
-      const b = document.createElement('button'); b.className = 'replay'; b.type = 'button';
-      b.textContent = 'Qayta eshitish'; b.onclick = () => play(res.audio); d.append(b);
-    }
-    d.append(feedback(res.id));
-  });
-  if (res.audio) play(res.audio);
+// One answer bubble that fills in while the server is still producing the rest.
+function liveAnswer() {
+  let bubble = null, textEl = null; const clips = [];
+  return {
+    question(q) { add('Siz', q || '(eshitilmadi)'); },
+    chunk(ev) {
+      if (!bubble) add('Yordamchi', '', d => { bubble = d; textEl = d.querySelector('span:not(.who)'); });
+      textEl.textContent += (textEl.textContent ? ' ' : '') + ev.text;
+      if (ev.audio) { clips.push(ev.audio); enqueue(ev.audio); }
+      bubble.scrollIntoView({behavior: 'smooth', block: 'end'});
+    },
+    done(ev) {
+      if (!bubble) return;
+      const t = ev.timings || {};
+      const s = document.createElement('span'); s.className = 'time';
+      s.textContent = `Birinchi ovoz ${t.first_audio ?? 0} s · Eshitish ${t.asr ?? 0} s · ` +
+                      `Fikrlash ${t.llm ?? 0} s · Ovoz ${t.tts ?? 0} s · Jami ${t.total ?? 0} s`;
+      bubble.append(s);
+      if (clips.length) {
+        const b = document.createElement('button'); b.className = 'replay'; b.type = 'button';
+        b.textContent = 'Qayta eshitish';
+        b.onclick = () => { stopAudio(); clips.forEach(enqueue); };
+        bubble.append(b);
+      }
+      bubble.append(feedback(ev.id));
+    },
+  };
 }
 
 function feedback(id) {
@@ -462,9 +542,26 @@ async function send(path, body, type) {
   setBusy(true); status('Javob tayyorlanmoqda...');
   try {
     const r = await fetch(path, {method: 'POST', body, headers: headers({'Content-Type': type})});
-    const res = await r.json();
-    if (!r.ok) throw new Error(res.error || 'Xatolik');
-    show(res); status('Tayyor');
+    if (!r.ok) throw new Error((await r.json()).error || 'Xatolik');
+    const live = liveAnswer(), reader = r.body.getReader(), decoder = new TextDecoder();
+    let buf = '', failed = '';
+    const handle = line => {
+      if (!line.trim()) return;
+      const ev = JSON.parse(line);
+      if (ev.type === 'question') live.question(ev.question);
+      else if (ev.type === 'chunk') { live.chunk(ev); status('Javob beryapman...'); }
+      else if (ev.type === 'done') live.done(ev);
+      else if (ev.type === 'error') failed = ev.error;
+    };
+    for (;;) {
+      const {value, done} = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, {stream: true});
+      const lines = buf.split('\n'); buf = lines.pop();
+      lines.forEach(handle);
+    }
+    handle(buf);
+    status(failed || 'Tayyor');
   } catch (e) { status(e.message || 'Serverga ulanib bo\'lmadi'); }
   setBusy(false);
 }
@@ -472,7 +569,7 @@ async function send(path, body, type) {
 $('mic').onclick = async () => {
   if (recorder && recorder.state === 'recording') { recorder.stop(); return; }
   if (busy) return;
-  player.pause();
+  stopAudio();
   try {
     stream = await navigator.mediaDevices.getUserMedia({audio: true});
   } catch (e) { status('Mikrofonga ruxsat berilmadi. Brauzer sozlamalarini tekshiring.'); return; }
@@ -501,7 +598,7 @@ $('form').onsubmit = e => {
 $('reset').onclick = async () => {
   await fetch('/reset', {method: 'POST', headers: headers({})});
   $('log').innerHTML = '<div class="empty" id="empty">Suhbat hali boshlanmadi.</div>';
-  player.pause(); status('Tayyor');
+  stopAudio(); status('Tayyor');
 };
 </script>
 </body>
@@ -538,7 +635,8 @@ def main():
     agent = Agent(asr_model, args.llm, args.base_url, args.max_tokens, args.log_dir or None)
     print("Warming up the LLM (kronk loads it on first use) ...", flush=True)
     log_dir, agent.log_dir = agent.log_dir, None  # the warm-up is not a tester: keep it out of the logs
-    agent.from_text("warmup", "Salom")
+    for _ in agent.stream_text("warmup", "Salom"):
+        pass
     agent.history.clear()
     agent.log_dir = log_dir
 
