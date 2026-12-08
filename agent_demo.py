@@ -84,13 +84,35 @@ def clean_for_speech(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+class RemoteTTS:
+    """A voice that runs in another process: IndexTTS-2.5 Uzbek (tts_indextts_server.py).
+
+    Voice names: "indextts" (neutral) or "indextts-<emotion>", e.g. indextts-happy, indextts-calm.
+    """
+    def __init__(self, name: str, url: str):
+        self.name, self.url = name, url.rstrip("/")
+        self.emotion = name.split("-", 1)[1] if "-" in name else "none"
+        self.sr = 22050  # replaced by the real rate of the first answer
+        health = requests.get(self.url + "/health", timeout=5).json()
+        if self.emotion not in health.get("emotions", ["none"]):
+            raise ValueError(f"unknown emotion {self.emotion!r}; the service offers {health.get('emotions')}")
+
+    def synth(self, text: str):
+        if not re.search(r"\w", text):
+            raise ValueError(f"Nothing to speak: {text!r}")
+        r = requests.post(self.url + "/synth", json={"text": text, "emotion": self.emotion}, timeout=180)
+        r.raise_for_status()
+        wav, self.sr = sf.read(io.BytesIO(r.content), dtype="float32")
+        return wav, text
+
+
 def new_id() -> str:
     return time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(3)
 
 
 class Agent:
     def __init__(self, asr_model: str, llm: str, base_url: str, max_tokens: int, log_dir: str = None,
-                 tts_model: str = "mms", tts_speed: float = 1.0):
+                 tts_model: str = "mms", tts_speed: float = 1.0, indextts_url: str = "http://127.0.0.1:7861"):
         self.asr_name, self.llm, self.base, self.max_tokens = asr_model, llm, base_url.rstrip("/"), max_tokens
         self.log_dir = log_dir
         self.log_lock = threading.Lock()
@@ -103,8 +125,18 @@ class Agent:
         # ratings are logged per voice. The first one is the default.
         self.voices = {}
         for name in [n.strip() for n in tts_model.split(",") if n.strip()]:
-            self.voices[voice_label(name)] = UzbekTTS(name, speed=tts_speed)
+            if name.startswith("indextts"):
+                try:
+                    self.voices[name] = RemoteTTS(name, indextts_url)
+                except Exception as e:  # the demo must still start if that service is down
+                    print(f"! Voice {name} skipped: IndexTTS service at {indextts_url} not usable ({e}).\n"
+                          f"  Start tts_indextts_server.py, then restart the demo.", flush=True)
+            else:
+                self.voices[voice_label(name)] = UzbekTTS(name, speed=tts_speed)
+        if not self.voices:
+            raise SystemExit("No voice could be loaded. Check --tts-model.")
         self.tts_label = next(iter(self.voices))
+        print(f"Voices: {', '.join(self.voices)} (default: {self.tts_label})", flush=True)
         self.lock = threading.Lock()  # one request at a time on the GPU
         self.history = {}             # session id -> [messages]
         for tts in self.voices.values():
@@ -145,6 +177,9 @@ class Agent:
             tts = self.voices[voice]
             wav, _ = tts.synth(text)
         except ValueError:
+            return None
+        except requests.RequestException as e:  # the IndexTTS service failed: show the text without audio
+            print(f"Voice {voice} failed: {e}", flush=True)
             return None
         buf = io.BytesIO()
         sf.write(buf, wav, tts.sr, format="WAV", subtype="PCM_16")
@@ -691,8 +726,10 @@ def main():
                    help="ASR model or fine-tuned .ckpt (default: newest checkpoint, else base GigaAM)")
     p.add_argument("--llm", default=os.getenv("LLM_MODEL", "google/gemma-4-12b-it-qat-q4_0"))
     p.add_argument("--tts-model", default=os.getenv("TTS_MODEL", "mms"),
-                   help="voice: mms, girl, or a Hugging Face VITS model id (see tts_baseline.py). "
+                   help="voice: mms, girl, indextts, indextts-<emotion>, or a Hugging Face VITS model id. "
                         "Several, comma-separated (mms,girl), let testers choose on the page")
+    p.add_argument("--indextts-url", default=os.getenv("INDEXTTS_URL", "http://127.0.0.1:7861"),
+                   help="where tts_indextts_server.py listens (for the voices indextts, indextts-happy, ...)")
     p.add_argument("--tts-speed", type=float, default=float(os.getenv("TTS_SPEED", "1.0")),
                    help="speaking rate (0.9 = a bit slower)")
     p.add_argument("--base-url", default=os.getenv("LLM_BASE_URL", "http://localhost:11435/v1"))
@@ -717,7 +754,7 @@ def main():
 
     code = "" if args.no_code else (args.code or secrets.token_urlsafe(6))
     agent = Agent(asr_model, args.llm, args.base_url, args.max_tokens, args.log_dir or None,
-                  args.tts_model, args.tts_speed)
+                  args.tts_model, args.tts_speed, args.indextts_url)
     print("Warming up the LLM (kronk loads it on first use) ...", flush=True)
     log_dir, agent.log_dir = agent.log_dir, None  # the warm-up is not a tester: keep it out of the logs
     for _ in agent.stream_text("warmup", "Salom"):
