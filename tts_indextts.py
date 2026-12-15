@@ -117,7 +117,7 @@ def main():
     gen, audio = sum(r[0] for r in rows), sum(r[1] for r in rows)
     print(f"\nTotal: {audio:.0f}s of audio in {gen:.0f}s = x{gen / audio:.2f} real time "
           f"(below 1 = faster than speech). Peak GPU memory: {torch.cuda.max_memory_allocated() / 1e9:.1f} GB")
-    print("Copy to your PC:  scp \"kronk:~/voice_of_Uzbek/results/tts_indextts_*.wav\" ~/Downloads/")
+    print(f"Listen: {out_dir}/tts_indextts_*.wav")
 
 
 if __name__ == "__main__":

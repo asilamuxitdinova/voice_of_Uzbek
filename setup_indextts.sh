@@ -3,13 +3,14 @@
 # It lives in its own folder and Python environment (third_party/index-tts-2.5, Python 3.10-3.11
 # managed by uv), so the main .venv is not touched.
 #
-#   bash setup_indextts.sh           # stage 1: clone, install, download (several GB), then STOP
+#   bash setup_indextts.sh           # stage 1: clone, install, download (several GB)
 #   bash setup_indextts.sh export    # stage 2: build the Uzbek gpt.pth and switch it in
 #   bash setup_indextts.sh restore   # put the original (non-Uzbek) gpt.pth back
 #
-# Why two stages: stage 2 runs a script from a small third-party GitHub repo and loads a pickled
-# checkpoint from a new, unknown publisher. Stage 1 prints what that script does so it can be
-# reviewed first (paste the output to Claude).
+# Both GitHub repos are pinned to commits checked on 2026-12-15: export.py was read in full and the
+# modules it uses were searched for risky calls (commands, network, unsafe loading); none found. PyTorch >= 2.6 loads checkpoints with
+# weights_only=True, so a .pt file cannot run code. If the export ever fails with a "weights_only"
+# error, stop: do not turn that protection off.
 set -euo pipefail
 cd "$(dirname "$0")"
 ROOT=$PWD
@@ -17,6 +18,8 @@ TP=$ROOT/third_party
 REPO=$TP/index-tts-2.5
 FT=$TP/index-tts-2.5-ft
 STAGE=${1:-install}
+REPO_COMMIT=d9e41aac89fd00b3d71497fddb287b7f24613712
+FT_COMMIT=abdcbda0f6624d87134da8d1f4d482edac4a2fb9
 
 if [ "$STAGE" = "install" ]; then
   FREE_GB=$(df -BG --output=avail "$ROOT" | tail -1 | tr -dc '0-9')
@@ -28,13 +31,16 @@ if [ "$STAGE" = "install" ]; then
   command -v uv >/dev/null 2>&1 || { echo "uv not found. Install: curl -LsSf https://astral.sh/uv/install.sh | sh"; exit 1; }
 
   mkdir -p "$TP"
+  export GIT_LFS_SKIP_SMUDGE=1   # skip the large example files; the weights come from Hugging Face
   [ -d "$REPO" ] || git clone https://github.com/index-tts/index-tts.git "$REPO"
   [ -d "$FT" ]   || git clone https://github.com/oberkayb/index-tts-2.5-ft.git "$FT"
+  git -C "$REPO" checkout -q "$REPO_COMMIT"
+  git -C "$FT" checkout -q "$FT_COMMIT"
   echo "index-tts commit:        $(git -C "$REPO" rev-parse HEAD)"
   echo "index-tts-2.5-ft commit: $(git -C "$FT" rev-parse HEAD)"
 
   cd "$REPO"
-  uv sync --all-extras
+  uv sync --frozen   # no extras: deepspeed, flash-attn and the web UI are not used here
   uv run hf download IndexTeam/IndexTTS-2.5 --local-dir=checkpoints
   # only the files we need (the repo also holds an older 2 GB checkpoint)
   uv run hf download openlimi/IndexTTS-2.5-Uzbek-TTS \
@@ -43,16 +49,7 @@ if [ "$STAGE" = "install" ]; then
   uv pip install -r "$FT/requirements.txt"
 
   echo
-  echo "================ REVIEW BEFORE STAGE 2 ================"
-  echo "Export script: $FT/scripts/export.py ($(wc -l < "$FT/scripts/export.py") lines)"
-  echo "Lines that load files, run commands or use the network:"
-  grep -n -E "torch\.load|weights_only|pickle|subprocess|os\.system|eval\(|exec\(|requests|urllib|socket|http" \
-      "$FT/scripts/export.py" || echo "  (none found)"
-  echo "Extra packages the fine-tuning repo asked for:"
-  sed 's/^/  /' "$FT/requirements.txt"
-  echo "======================================================="
-  echo "Paste everything from 'index-tts commit' down to here to Claude."
-  echo "Then: bash setup_indextts.sh export"
+  echo "Install finished. Next: bash setup_indextts.sh export"
   exit 0
 fi
 

@@ -343,6 +343,28 @@ Training datasets also have their own licenses (see the dataset table). A model 
 
 ---
 
+## Move to an on-prem machine (2026-12-09)
+
+- The seniors refused a bigger cloud server and offered a more powerful **on-prem computer** instead. The user is installing Ubuntu on it; after that, SSH access, then the project continues there only.
+- `setup_indextts.sh` was **not** run on kronk; it will run on the new machine.
+- Until the move is done, kronk keeps serving the live demo (`uzbek-agent` service, `uzvoice.sukoon.uz` through nginx).
+- **The computer (2026-12-15, reported by the user):**
+
+| | On-prem computer | kronk (cloud) |
+|---|---|---|
+| GPU | NVIDIA RTX PRO 6000 Blackwell Max-Q, **96 GB**, 300 W | L4, 24 GB |
+| CPU | Ryzen 9 9950X, 16 cores / 32 threads | – |
+| RAM | 182 GB | ~30 GB |
+| Disk | 4 TB NVMe for the system (3.4 TB free) + a 4 TB and a 2 TB NVMe, both not mounted (contents unknown: **do not format without asking**) | 73 GB free (2026-11-27) |
+| System | Ubuntu 26.04.1, driver 595.112.07 / CUDA 13.2, user `asila` | driver 595 / CUDA 13.2 |
+
+- **Network:** no SSH *into* it (office ports blocked, no VPN). Outgoing works: GitHub, Hugging Face, PyPI and outgoing SSH (port 22 to GitHub). So the user works at the computer directly and it pulls everything itself: code from GitHub, public models from their sources, the fine-tuned checkpoint from kronk with `scp`.
+- **Open problem:** teammates can't reach a demo page hosted there. Needs IT (an allowed tunnel or an open port). Until then kronk keeps the public demo.
+- Missing tools: `uv`, `ffmpeg`.
+- **Fine-tuned GigaAM verified there (2026-12-15):** same checkpoint (step 6000), same FLEURS 100 clips: WER 12.3%, **fair WER 9.9%**, fair CER 1.5%, i.e. identical to kronk. **0.12 s per clip** vs 0.36 s on the L4 (3x faster).
+- **IndexTTS setup reviewed before running (2026-12-15):** read the export script in full and searched the modules it uses for risky calls (commands, network, unsafe loading); none found on the export path. `setup_indextts.sh` now pins both GitHub repos to the reviewed commits and skips the unused extras (deepspeed, flash-attn, web UI). Not run yet.
+- [x] Ubuntu installed · [x] GPU driver · [x] repo + venv (`setup.sh`) · [x] fine-tuned checkpoint copied from kronk · [ ] IndexTTS set up · [ ] kronk + LLM installed · [ ] demo moved
+
 ## Demo agent (2026-12-07)
 
 - **First end-to-end run with the fine-tuned GigaAM + Gemma 4 12B + MMS worked** after thinking was switched off. The user judged the answer "really good". Timings not recorded yet.
