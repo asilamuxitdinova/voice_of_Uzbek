@@ -13,11 +13,18 @@ Only you, on your PC (browsers allow the microphone only on localhost or https):
 
 A link for testers: see "Demo" in README.md (an https tunnel to this port).
 
+Besides the agent there are two test pages, for judging each model on its own:
+    /stt   speak or upload a recording -> text, mark it right or correct it
+    /tts   type a text -> hear it in every voice, score 1-5
+Both end with a final verdict (approve / not ready yet). Only those two pages, without any LLM:
+    python agent_demo.py --no-llm --tts-model girl,indextts
+
 Testers type their name and the access code printed at start, and must agree that their
 recordings are saved. Everything is kept in demo_logs/ (never committed):
     demo_logs/audio/<id>.webm   what the tester said
     demo_logs/log.jsonl         id, tester, question (ASR), answer, timings, models
     demo_logs/feedback.jsonl    id, tester, rating (good/bad), comment / what they really said
+    demo_logs/stt_tests.jsonl, tts_tests.jsonl, verdicts.jsonl   from the two test pages
 Summary: python demo_report.py
 
 Uses only the Python standard library for the web part - nothing new to install.
@@ -40,11 +47,13 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote
 
+import numpy as np
 import requests
 import soundfile as sf
 
-from asr_baseline import load_asr, load_audio, transcribe
+from asr_baseline import AUDIO_EXTS, load_asr, load_audio, transcribe
 from llm_baseline import chat_stream
+from review_pages import NAV, NAV_CSS, build_pages, voice_info
 from tts_baseline import UzbekTTS, voice_label
 from uz_text import numbers_to_words
 
@@ -53,6 +62,8 @@ BASE_ASR = "ai-sage/GigaAM-Multilingual"
 MAX_UPLOAD = 25 * 1024 * 1024
 MAX_TURNS = 6  # question/answer pairs remembered per conversation
 MAX_SECONDS = 60  # longest question accepted
+MAX_STT_SECONDS = 305  # longest recording on the STT test page (5 minutes)
+MAX_TTS_CHARS = 500    # longest text on the TTS test page
 MIN_FREE_GB = 5   # stop saving recordings when the disk gets this full
 
 # The answer is spoken sentence by sentence while the LLM is still writing the rest.
@@ -94,6 +105,7 @@ class RemoteTTS:
         self.emotion = name.split("-", 1)[1] if "-" in name else "none"
         self.sr = 22050  # replaced by the real rate of the first answer
         health = requests.get(self.url + "/health", timeout=5).json()
+        self.detail = f"IndexTTS-2.5-Uzbek, emotion {self.emotion}, copied from {health.get('ref', '?')}"
         if self.emotion not in health.get("emotions", ["none"]):
             raise ValueError(f"unknown emotion {self.emotion!r}; the service offers {health.get('emotions')}")
 
@@ -153,6 +165,10 @@ class Agent:
         """The tester's choice if it is a loaded voice, else the default."""
         return name if name in self.voices else self.tts_label
 
+    def voice_detail(self, name: str) -> str:
+        """Exactly which model (and copied voice) is behind a voice name, for the logs."""
+        tts = self.voices[name]
+        return getattr(tts, "detail", tts.name)
 
     def log(self, name: str, record: dict):
         """Append one JSON line to <log_dir>/<name>.jsonl."""
@@ -184,6 +200,69 @@ class Agent:
         buf = io.BytesIO()
         sf.write(buf, wav, tts.sr, format="WAV", subtype="PCM_16")
         return base64.b64encode(buf.getvalue()).decode()
+
+    def test_stt(self, data: bytes, suffix: str, who: str = "") -> dict:
+        """STT test page: one recording -> its text."""
+        turn_id = new_id()
+        array, sr = self.decode(data, suffix)
+        if len(array) < sr * 0.3:
+            raise ValueError("Yozuv juda qisqa.")
+        if len(array) > sr * MAX_STT_SECONDS:
+            raise ValueError("Yozuv juda uzun. Eng ko'pi 5 daqiqa.")
+        audio_file = self.save_audio(turn_id, data, suffix)
+        with self.lock:
+            t0 = time.time()
+            text = transcribe(self.asr, array, sr, 1)
+            timings = {"audio": round(len(array) / sr, 1), "asr": round(time.time() - t0, 2)}
+        self.log("stt_tests", {"id": turn_id, "tester": who, "audio_file": audio_file, "text": text,
+                               "timings": timings, "asr": self.info()["asr"]})
+        return {"id": turn_id, "text": text, "timings": timings}
+
+    def test_tts(self, text: str, voice: str, who: str = "") -> dict:
+        """TTS test page: a text read by one voice, sentence by sentence like in the agent."""
+        text = text.strip()[:MAX_TTS_CHARS]
+        if voice not in self.voices:
+            raise ValueError("Bunday ovoz yo'q.")
+        tts, parts = self.voices[voice], []
+        with self.lock:
+            t0 = time.time()
+            for piece in self.sentences([clean_for_speech(text)]):
+                try:
+                    wav, _ = tts.synth(piece)
+                except ValueError:  # only punctuation, or characters this voice can't read
+                    continue
+                parts += [wav, np.zeros(int(tts.sr * 0.15), dtype=np.float32)]
+            took = time.time() - t0
+        if not parts:
+            raise ValueError("Bu matnni o'qib bo'lmadi. O'zbekcha so'zlar yozing.")
+        wav = np.concatenate(parts[:-1])
+        buf = io.BytesIO()
+        sf.write(buf, wav, tts.sr, format="WAV", subtype="PCM_16")
+        turn_id = new_id()
+        timings = {"audio": round(len(wav) / tts.sr, 1), "tts": round(took, 2)}
+        self.log("tts_tests", {"id": turn_id, "tester": who, "text": text, "tts": voice,
+                               "voice_detail": self.voice_detail(voice), "timings": timings})
+        return {"id": turn_id, "audio": base64.b64encode(buf.getvalue()).decode(), "timings": timings}
+
+    def verdict(self, record: dict, who: str):
+        """A reviewer's final decision on the STT model or on one voice."""
+        part, value, voice = record.get("part"), record.get("verdict"), str(record.get("voice") or "")
+        if part not in ("stt", "tts") or value not in ("approve", "reject") or not who:
+            raise ValueError("Qaror to'liq emas.")
+        if not self.log_dir:
+            raise ValueError("Bu serverda hech narsa saqlanmaydi, qaror yozilmadi.")
+        if part == "stt":
+            voice, model = "", f"{self.info()['asr']} [{os.path.basename(self.asr_name)}]"
+        elif voice in self.voices:
+            model = self.voice_detail(voice)
+        elif value == "reject" and not voice:
+            model = ", ".join(self.voices)  # none of the voices is good enough
+        else:
+            raise ValueError("Ovozni tanlang.")
+        if part == "tts" and value == "approve" and not voice_info(voice)["production"]:
+            raise ValueError("Bu ovozning litsenziyasi production uchun ruxsat bermaydi.")
+        self.log("verdicts", {"tester": who, "part": part, "verdict": value, "voice": voice, "model": model,
+                              "comment": str(record.get("comment") or "")[:1000]})
 
     @staticmethod
     def sentences(deltas):
@@ -239,13 +318,17 @@ class Agent:
                          "question": question, "answer": reply, "timings": timings, **self.info(), "tts": voice})
         yield {"type": "done", "id": turn_id, "question": question, "answer": reply, "timings": timings}
 
+    @staticmethod
+    def decode(data: bytes, suffix: str):
+        with tempfile.NamedTemporaryFile(suffix=suffix) as tmp:
+            tmp.write(data)
+            tmp.flush()
+            return load_audio(tmp.name)
+
     def stream_audio(self, session: str, data: bytes, suffix: str, who: str = "", voice: str = ""):
         turn_id = new_id()
         with self.lock:
-            with tempfile.NamedTemporaryFile(suffix=suffix) as tmp:
-                tmp.write(data)
-                tmp.flush()
-                array, sr = load_audio(tmp.name)
+            array, sr = self.decode(data, suffix)
             if len(array) < sr * 0.3:
                 raise ValueError("Yozuv juda qisqa. Tugmani bosib, savolingizni ayting.")
             if len(array) > sr * MAX_SECONDS:
@@ -268,6 +351,8 @@ SUFFIX = {"audio/webm": ".webm", "audio/ogg": ".ogg", "audio/mp4": ".m4a", "audi
 
 
 def make_handler(agent: Agent, code: str):
+    pages = {**build_pages(PAGE), "/": PAGE, "/index.html": PAGE}
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):  # quieter log: one line per talk request, printed below
             pass
@@ -281,10 +366,17 @@ def make_handler(agent: Agent, code: str):
             self.wfile.write(body)
 
         def do_GET(self):
-            if self.path == "/info":
-                return self.send_json({**agent.info(), "code": bool(code), "voices": list(agent.voices)})
-            if self.path in ("/", "/index.html"):
-                body = PAGE.encode()
+            path = self.path.split("?")[0]
+            if path == "/info":
+                return self.send_json({**agent.info(), "code": bool(code), "voices": list(agent.voices),
+                                       "voice_info": {v: voice_info(v) for v in agent.voices}})
+            if path in ("/", "/index.html") and not agent.llm:  # --no-llm: only the test pages exist
+                self.send_response(302)
+                self.send_header("Location", "/stt")
+                self.send_header("Content-Length", "0")
+                return self.end_headers()
+            if path in pages:
+                body = pages[path].encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
@@ -310,10 +402,29 @@ def make_handler(agent: Agent, code: str):
             try:
                 if self.path == "/feedback":
                     fb = json.loads(data or b"{}")
-                    agent.log("feedback", {"id": str(fb.get("id", ""))[:40], "tester": who,
-                                           "rating": str(fb.get("rating", ""))[:10],
-                                           "comment": str(fb.get("comment", ""))[:1000]})
+                    record = {"id": str(fb.get("id", ""))[:40], "tester": who,
+                              "rating": str(fb.get("rating", ""))[:10],
+                              "comment": str(fb.get("comment", ""))[:1000]}
+                    if "correct" in fb:  # STT test page: what was really said
+                        record["correct"] = str(fb["correct"])[:10000]
+                    agent.log("feedback", record)
                     return self.send_json({"ok": True})
+                if self.path == "/stt-test":
+                    kind = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+                    ext = "." + self.headers.get("X-Ext", "").lower()
+                    result = agent.test_stt(data, ext if ext in AUDIO_EXTS else SUFFIX.get(kind, ".webm"), who)
+                    print(f"[{who or '?'}] STT test: {result['timings']} {result['text'][:100]}", flush=True)
+                    return self.send_json(result)
+                if self.path == "/tts-test":
+                    req = json.loads(data or b"{}")
+                    result = agent.test_tts(str(req.get("text", "")), str(req.get("voice", "")), who)
+                    print(f"[{who or '?'}] TTS test: {req.get('voice')} {result['timings']}", flush=True)
+                    return self.send_json(result)
+                if self.path == "/verdict":
+                    agent.verdict(json.loads(data or b"{}"), who)
+                    return self.send_json({"ok": True})
+                if not agent.llm:
+                    return self.send_error(404)
                 if self.path == "/reset":
                     agent.history.pop(session, None)
                     return self.send_json({"ok": True})
@@ -439,7 +550,7 @@ PAGE = r"""<!doctype html>
   .auto select { padding:4px 8px; border-radius:8px; border:1px solid var(--line); background:var(--card);
                  color:var(--ink); font:inherit; }
   [hidden] { display:none !important; }
-  .btn { padding:9px 14px; border-radius:10px; border:1px solid var(--line); background:var(--card);
+/*NAV_CSS*/  .btn { padding:9px 14px; border-radius:10px; border:1px solid var(--line); background:var(--card);
          color:var(--ink); font:inherit; cursor:pointer; white-space:nowrap; }
 </style>
 </head>
@@ -460,6 +571,7 @@ PAGE = r"""<!doctype html>
   <button class="btn go" type="submit">Boshlash</button>
 </form></div>
 <main>
+  <!--NAV-->
   <h1>O'zbek ovozli yordamchi</h1>
   <p class="sub">Mikrofon tugmasini bosing va savolingizni o'zbek tilida ayting. Gapirib bo'lganingizda
      yordamchi o'zi to'xtab, javob beradi.</p>
@@ -497,7 +609,7 @@ const headers = extra => ({'X-Session': session, 'X-Code': code, 'X-Consent': '1
 $('who').value = store.get('who'); $('code').value = store.get('code');
 $('gateform').onsubmit = async e => {
   e.preventDefault();
-  who = $('who').value.trim(); code = $('code').value.trim();
+  who = $('who').value.trim(); code = $('code')?.value.trim() || '';
   if (!who || !$('agree').checked) return;
   $('gateerr').textContent = '';
   try {
@@ -717,7 +829,7 @@ $('reset').onclick = async () => {
 </script>
 </body>
 </html>
-"""
+""".replace("/*NAV_CSS*/", NAV_CSS).replace("<!--NAV-->", NAV.replace('href="/"', 'href="/" aria-current="page"'))
 
 
 def main():
@@ -725,6 +837,8 @@ def main():
     p.add_argument("--asr-model", default=None,
                    help="ASR model or fine-tuned .ckpt (default: newest checkpoint, else base GigaAM)")
     p.add_argument("--llm", default=os.getenv("LLM_MODEL", "google/gemma-4-12b-it-qat-q4_0"))
+    p.add_argument("--no-llm", action="store_true",
+                   help="only the STT and TTS test pages; kronk is not needed")
     p.add_argument("--tts-model", default=os.getenv("TTS_MODEL", "mms"),
                    help="voice: mms, girl, indextts, indextts-<emotion>, or a Hugging Face VITS model id. "
                         "Several, comma-separated (mms,girl), let testers choose on the page")
@@ -745,27 +859,31 @@ def main():
     args = p.parse_args()
 
     asr_model = args.asr_model or newest_checkpoint() or BASE_ASR
-    try:
-        models = [m["id"] for m in requests.get(args.base_url.rstrip("/") + "/models", timeout=10).json()["data"]]
-    except Exception as e:
-        raise SystemExit(f"kronk is not answering at {args.base_url} ({e}).\nStart it first: kronk server start")
-    if args.llm not in models:
-        raise SystemExit(f"LLM {args.llm!r} is not on kronk. Choose with --llm:\n  " + "\n  ".join(models))
+    if not args.no_llm:
+        try:
+            models = [m["id"] for m in requests.get(args.base_url.rstrip("/") + "/models", timeout=10).json()["data"]]
+        except Exception as e:
+            raise SystemExit(f"kronk is not answering at {args.base_url} ({e}).\nStart it first: kronk server start")
+        if args.llm not in models:
+            raise SystemExit(f"LLM {args.llm!r} is not on kronk. Choose with --llm:\n  " + "\n  ".join(models))
 
     code = "" if args.no_code else (args.code or secrets.token_urlsafe(6))
-    agent = Agent(asr_model, args.llm, args.base_url, args.max_tokens, args.log_dir or None,
+    agent = Agent(asr_model, None if args.no_llm else args.llm, args.base_url, args.max_tokens, args.log_dir or None,
                   args.tts_model, args.tts_speed, args.indextts_url)
-    print("Warming up the LLM (kronk loads it on first use) ...", flush=True)
-    log_dir, agent.log_dir = agent.log_dir, None  # the warm-up is not a tester: keep it out of the logs
-    for _ in agent.stream_text("warmup", "Salom"):
-        pass
-    agent.history.clear()
-    agent.log_dir = log_dir
+    log_dir = agent.log_dir
+    if agent.llm:
+        print("Warming up the LLM (kronk loads it on first use) ...", flush=True)
+        agent.log_dir = None  # the warm-up is not a tester: keep it out of the logs
+        for _ in agent.stream_text("warmup", "Salom"):
+            pass
+        agent.history.clear()
+        agent.log_dir = log_dir
 
     server = ThreadingHTTPServer((args.host, args.port), make_handler(agent, code))
     print(f"\nAccess code for testers: {code or '(none)'}\n"
           f"Saving recordings and logs to: {os.path.abspath(log_dir) if log_dir else '(nothing is saved)'}")
     print(f"\nReady: {agent.info()}\n"
+          f"Test pages:       http://localhost:{args.port}/stt  and  /tts  (in a browser on this computer)\n"
           f"On your PC run:   ssh -L {args.port}:localhost:{args.port} kronk\n"
           f"then open:        http://localhost:{args.port}\n(Ctrl+C to stop)", flush=True)
     try:

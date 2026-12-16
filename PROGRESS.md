@@ -363,7 +363,24 @@ Training datasets also have their own licenses (see the dataset table). A model 
 - Missing tools: `uv`, `ffmpeg`.
 - **Fine-tuned GigaAM verified there (2026-12-15):** same checkpoint (step 6000), same FLEURS 100 clips: WER 12.3%, **fair WER 9.9%**, fair CER 1.5%, i.e. identical to kronk. **0.12 s per clip** vs 0.36 s on the L4 (3x faster).
 - **IndexTTS setup reviewed before running (2026-12-15):** read the export script in full and searched the modules it uses for risky calls (commands, network, unsafe loading); none found on the export path. `setup_indextts.sh` now pins both GitHub repos to the reviewed commits and skips the unused extras (deepspeed, flash-attn, web UI). Not run yet.
+- **IndexTTS installed and Uzbek weights exported on the on-prem computer (reported 2026-12-16):** 198 fine-tuned tensors loaded, 0 unexpected, 96 adapters merged, step 3000. Only a harmless `gradient_checkpointing` deprecation warning. The Uzbek `gpt.pth` is active. Listening test not done yet.
 - [x] Ubuntu installed · [x] GPU driver · [x] repo + venv (`setup.sh`) · [x] fine-tuned checkpoint copied from kronk · [ ] IndexTTS set up · [ ] kronk + LLM installed · [ ] demo moved
+
+### Senior approval before production (requested by the user, 2026-12-15)
+
+After IndexTTS works, deploy it to the check website so the seniors can test STT and TTS **themselves**. Nothing goes to production until they approve.
+
+- [ ] IndexTTS passes the user's listening test
+- [~] Check website lets them test each part separately (code written 2026-12-16, syntax-checked only, **not run yet**):
+  - `/stt`: speak or upload (up to 5 min) → text; mark "all correct" or correct the text, which gives a fair WER on their own recordings
+  - `/tts`: type a text → hear it in every loaded voice; score 1–5 and comment
+  - both end with a verdict (approve / not ready), saved with name, time and exact model version (for IndexTTS also the copied clip) in `demo_logs/verdicts.jsonl`. Voices with a non-commercial or unchecked license (`mms`) can't be approved.
+  - `agent_demo.py --no-llm` serves only these two pages, so kronk isn't needed. `demo_report.py` shows the results.
+  - Names are typed, not verified (shared access code), so confirm each approval with the person directly.
+- [ ] Decide where it runs: kronk is public but has only 24 GB, shared with the LLM; the on-prem computer can't be reached from outside without IT
+- [ ] Seniors test and give their verdict on STT and on TTS
+- [ ] Licenses shown to them: GigaAM MIT; `girl` CC-BY-4.0; IndexTTS bilibili license (commercial use allowed under its size limits); `mms` **non-commercial, can't be used in production**
+- [ ] Approval recorded here (who, when, which model versions)
 
 ## Demo agent (2026-12-07)
 

@@ -258,6 +258,21 @@ and the access code, and for agreement that recordings are saved. Each answer ha
 To show an improved model, stop the demo and start it with the new model. The page and the logs
 record which models were running, so the report compares versions.
 
+### Test pages for reviewers: STT and TTS on their own
+
+`/stt` (speak or upload → text, mark or correct it) and `/tts` (type → hear every voice, score
+1-5) are part of the same site, and both end with an approve / not ready verdict. To serve only
+these two, without kronk:
+
+    # terminal 1: the IndexTTS voice (only if you use it)
+    third_party/index-tts-2.5/.venv/bin/python tts_indextts_server.py --ref <clip>
+    # terminal 2
+    source .venv/bin/activate
+    python agent_demo.py --no-llm --no-code --tts-model indextts,indextts-calm,girl
+
+Then open http://localhost:7860 on that computer. Keep the access code (no `--no-code`) whenever
+the page can be reached from other computers. Results: `python demo_report.py --names`.
+
 ## Next phases
 3. QLoRA fine-tune the best LLM on domain dialogs → GGUF → kronk
 4. TTS: a commercially usable Uzbek voice (MMS is non-commercial)

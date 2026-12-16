@@ -78,7 +78,8 @@ def main():
 
         def do_GET(self):
             if self.path == "/health":
-                return self.reply(200, json.dumps({"ok": True, "emotions": ["none"] + EMOTIONS}).encode(),
+                return self.reply(200, json.dumps({"ok": True, "emotions": ["none"] + EMOTIONS,
+                                                   "ref": os.path.basename(args.ref)}).encode(),
                                   "application/json")
             self.send_error(404)
 
