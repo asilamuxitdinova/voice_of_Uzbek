@@ -10,14 +10,18 @@ people agree to exists only once.
 # Shown next to each voice. production=False keeps a voice out of the approval list.
 LICENSES = {
     "mms": {"note": "Faqat sinov uchun: litsenziyasi notijorat (CC-BY-NC)", "production": False},
-    "girl": {"note": "Litsenziya: CC-BY-4.0 (muallif ko'rsatilishi shart)", "production": True},
+    "girl": {"note": "Ovoz: MuzaffarSharofitdinov (Hugging Face), CC BY 4.0", "production": True},
+    # CC BY 4.0 asks for this credit wherever the voice is used
+    "gapiring": {"note": "Ovoz: Gapiring by Gapi (https://gapi.uz), Kyutai Pocket TTS asosida, CC BY 4.0",
+                 "production": True},
     "indextts": {"note": "Litsenziya: bilibili (tijorat uchun shartlari bor)", "production": True},
 }
 UNKNOWN = {"note": "Litsenziyasi tekshirilmagan", "production": False}
 
 
 def voice_info(name: str) -> dict:
-    return LICENSES.get(name.split("-")[0] if name.startswith("indextts") else name, UNKNOWN)
+    family = name.split("-")[0]
+    return LICENSES.get(family if family in ("indextts", "gapiring") else name, UNKNOWN)
 
 
 NAV = """<nav class="nav"><a href="/" id="nav-agent">Yordamchi</a><a href="/stt">Nutqdan matnga (STT)</a>

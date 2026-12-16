@@ -11,7 +11,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 ROOT=$PWD
-VOICES=${VOICES:-mms,girl,indextts,indextts-calm}   # the first one is the agent's default voice
+VOICES=${VOICES:-gapiring,gapiring-m1,girl,mms,indextts,indextts-calm}   # the first one is the agent's default voice
 LLM=${LLM_MODEL:-google/gemma-4-12b-it-qat-q4_0}
 NEED_MB=8000                                        # the model card says about 6 GB; keep a reserve
 HEALTH=http://127.0.0.1:7861/health

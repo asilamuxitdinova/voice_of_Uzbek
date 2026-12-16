@@ -12,3 +12,4 @@ requests
 hydra-core        # GigaAM-Multilingual (its remote code imports these)
 omegaconf
 sentencepiece
+gapiring==0.2.0   # Uzbek voice on the CPU; package read before adding it (2026-12-16)

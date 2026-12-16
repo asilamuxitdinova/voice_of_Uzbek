@@ -258,6 +258,11 @@ and the access code, and for agreement that recordings are saved. Each answer ha
 To show an improved model, stop the demo and start it with the new model. The page and the logs
 record which models were running, so the report compares versions.
 
+**Voices** (`--tts-model`, comma-separated, the first is the default): `gapiring` (female),
+`gapiring-m1` (male), also with a manner (`gapiring-f1-calm`); `indextts`, `indextts-calm`; `girl`; `mms`.
+Gapiring runs on the CPU and downloads about 350 MB at the first start. Its license (CC BY 4.0) asks
+for the credit shown under the voice picker: keep it wherever the voice is used.
+
 ### Test pages for reviewers: STT and TTS on their own
 
 `/stt` (speak or upload → text, mark or correct it) and `/tts` (type → hear every voice, score
@@ -268,7 +273,7 @@ these two, without kronk:
     third_party/index-tts-2.5/.venv/bin/python tts_indextts_server.py --ref <clip>
     # terminal 2
     source .venv/bin/activate
-    python agent_demo.py --no-llm --no-code --tts-model indextts,indextts-calm,girl
+    python agent_demo.py --no-llm --no-code --tts-model gapiring,gapiring-m1,indextts,indextts-calm,girl
 
 Then open http://localhost:7860 on that computer. Keep the access code (no `--no-code`) whenever
 the page can be reached from other computers. Results: `python demo_report.py --names`.

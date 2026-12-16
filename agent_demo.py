@@ -88,10 +88,13 @@ def newest_checkpoint():
     return max(files, key=os.path.getmtime) if files else None
 
 
-def clean_for_speech(text: str) -> str:
-    """LLM answer -> plain sentences the voice can read (no markdown, digits as words)."""
+def clean_for_speech(text: str, numbers: bool = True) -> str:
+    """LLM answer -> plain sentences the voice can read (no markdown, digits as words).
+
+    numbers=False keeps digits, for voices that read numbers, dates and prices themselves."""
     text = re.sub(r"[*_#`>|\[\](){}]", " ", text)
-    text = numbers_to_words(text)
+    if numbers:
+        text = numbers_to_words(text)
     return re.sub(r"\s+", " ", text).strip()
 
 
@@ -115,6 +118,38 @@ class RemoteTTS:
         r = requests.post(self.url + "/synth", json={"text": text, "emotion": self.emotion}, timeout=180)
         r.raise_for_status()
         wav, self.sr = sf.read(io.BytesIO(r.content), dtype="float32")
+        return wav, text
+
+
+class GapiringTTS:
+    """Gapiring v2 (gapi.uz): Uzbek voices made for phone operators. Runs on the CPU, not the GPU.
+
+    Voice names: "gapiring" (female, warm) or "gapiring-<f1|m1>[-<manner>]", e.g. gapiring-m1,
+    gapiring-f1-calm. Manners: neutral, warm, cheerful, empathetic, calm, serious, ...
+    """
+    REVISION = "e084370b90a79c040838748da031b042ea94ea4a"  # the model version checked on 2026-12-16
+    reads_numbers = True
+    sr = 24000
+    model = None  # loaded once, shared by all gapiring voices
+
+    def __init__(self, name: str):
+        from gapiring import Gapiring, manners
+        parts = name.split("-")[1:]
+        self.voice = parts[0] if parts else "f1"
+        self.manner = parts[1] if len(parts) > 1 else "warm"
+        if self.voice not in ("f1", "m1") or self.manner not in manners("operator") or len(parts) > 2:
+            raise ValueError(f"use gapiring-f1 or gapiring-m1, then one of {manners('operator')}")
+        if GapiringTTS.model is None:
+            GapiringTTS.model = Gapiring("large", revision=self.REVISION)
+        self.name = name
+        self.detail = f"Gapiring v2 large int8 ({self.REVISION[:7]}), {self.voice}, operator/{self.manner}"
+
+    def synth(self, text: str):
+        if not re.search(r"\w", text):
+            raise ValueError(f"Nothing to speak: {text!r}")
+        wav = self.model.speak(text, voice=self.voice, role="operator", manner=self.manner)
+        if not len(wav):
+            raise ValueError(f"Nothing to speak: {text!r}")
         return wav, text
 
 
@@ -143,6 +178,12 @@ class Agent:
                 except Exception as e:  # the demo must still start if that service is down
                     print(f"! Voice {name} skipped: IndexTTS service at {indextts_url} not usable ({e}).\n"
                           f"  Start tts_indextts_server.py, then restart the demo.", flush=True)
+            elif name.startswith("gapiring"):
+                try:
+                    self.voices[name] = GapiringTTS(name)
+                except Exception as e:  # not installed, no internet for the first download, wrong name
+                    print(f"! Voice {name} skipped: {type(e).__name__}: {e}\n"
+                          f"  Install it in the venv: pip install -r requirements.txt", flush=True)
             else:
                 self.voices[voice_label(name)] = UzbekTTS(name, speed=tts_speed)
         if not self.voices:
@@ -164,6 +205,9 @@ class Agent:
     def voice(self, name: str) -> str:
         """The tester's choice if it is a loaded voice, else the default."""
         return name if name in self.voices else self.tts_label
+
+    def clean(self, text: str, voice: str) -> str:
+        return clean_for_speech(text, numbers=not getattr(self.voices[voice], "reads_numbers", False))
 
     def voice_detail(self, name: str) -> str:
         """Exactly which model (and copied voice) is behind a voice name, for the logs."""
@@ -226,7 +270,7 @@ class Agent:
         tts, parts = self.voices[voice], []
         with self.lock:
             t0 = time.time()
-            for piece in self.sentences([clean_for_speech(text)]):
+            for piece in self.sentences([self.clean(text, voice)]):
                 try:
                     wav, _ = tts.synth(piece)
                 except ValueError:  # only punctuation, or characters this voice can't read
@@ -296,7 +340,7 @@ class Agent:
             source = [NOT_HEARD]
         for attempt in (source, [NOT_HEARD]):  # second round only if the LLM said nothing usable
             for raw in attempt:
-                text = clean_for_speech(raw)
+                text = self.clean(raw, voice)
                 if not re.search(r"\w", text):
                     continue
                 t = time.time()
@@ -554,6 +598,7 @@ PAGE = r"""<!doctype html>
   .auto input { width:16px; height:16px; }
   .auto select { padding:4px 8px; border-radius:8px; border:1px solid var(--line); background:var(--card);
                  color:var(--ink); font:inherit; }
+  .credit { font-size:.78rem; color:var(--muted); text-align:center; }
   [hidden] { display:none !important; }
 /*NAV_CSS*/  .btn { padding:9px 14px; border-radius:10px; border:1px solid var(--line); background:var(--card);
          color:var(--ink); font:inherit; cursor:pointer; white-space:nowrap; }
@@ -593,6 +638,7 @@ PAGE = r"""<!doctype html>
   <label class="auto"><input type="checkbox" id="auto" checked> Jim bo'lganimda avtomatik to'xtash</label>
   <label class="auto" id="voicewrap" hidden>Ovozni tanlang:
     <select id="voice"></select></label>
+  <div class="credit" id="voicenote"></div>
   <form id="form">
     <input type="text" id="text" placeholder="Yoki savolni yozing..." autocomplete="off" aria-label="Savolni yozing">
     <button class="btn" type="submit">Yuborish</button>
@@ -637,12 +683,14 @@ fetch('/info').then(r => r.json()).then(m => {
   }
   const voices = m.voices || [];
   voice = voices.includes(store.get('voice')) ? store.get('voice') : (voices[0] || '');
+  const credit = () => { $('voicenote').textContent = m.voice_info?.[voice]?.note || ''; };
+  credit();
   if (voices.length > 1) {                 // several voices loaded: let the tester choose
     for (const v of voices) $('voice').append(new Option(v, v));
     $('voice').value = voice; $('voicename').textContent = voice;
     $('voicewrap').hidden = false;
     $('voice').onchange = () => {
-      voice = $('voice').value; store.set('voice', voice); $('voicename').textContent = voice;
+      voice = $('voice').value; store.set('voice', voice); $('voicename').textContent = voice; credit();
     };
   }
 });
@@ -864,7 +912,7 @@ def main():
     p.add_argument("--no-llm", action="store_true",
                    help="only the STT and TTS test pages; kronk is not needed")
     p.add_argument("--tts-model", default=os.getenv("TTS_MODEL", "mms"),
-                   help="voice: mms, girl, indextts, indextts-<emotion>, or a Hugging Face VITS model id. "
+                   help="voice: mms, girl, gapiring, gapiring-m1, indextts, indextts-<emotion>, or a Hugging Face VITS model id. "
                         "Several, comma-separated (mms,girl), let testers choose on the page")
     p.add_argument("--indextts-url", default=os.getenv("INDEXTTS_URL", "http://127.0.0.1:7861"),
                    help="where tts_indextts_server.py listens (for the voices indextts, indextts-happy, ...)")
