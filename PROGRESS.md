@@ -371,12 +371,13 @@ Training datasets also have their own licenses (see the dataset table). A model 
 After IndexTTS works, deploy it to the check website so the seniors can test STT and TTS **themselves**. Nothing goes to production until they approve.
 
 - [ ] IndexTTS passes the user's listening test
-- [~] Check website lets them test each part separately (code written 2026-12-16, syntax-checked only, **not run yet**):
+- [x] Check website lets them test each part separately (code written 2026-12-16, **both pages confirmed working by the user on the on-prem computer, 2026-12-16**):
   - `/stt`: speak or upload (up to 5 min) → text; mark "all correct" or correct the text, which gives a fair WER on their own recordings
   - `/tts`: type a text → hear it in every loaded voice; score 1–5 and comment
   - both end with a verdict (approve / not ready), saved with name, time and exact model version (for IndexTTS also the copied clip) in `demo_logs/verdicts.jsonl`. Voices with a non-commercial or unchecked license (`mms`) can't be approved.
   - `agent_demo.py --no-llm` serves only these two pages, so kronk isn't needed. `demo_report.py` shows the results.
   - Names are typed, not verified (shared access code), so confirm each approval with the person directly.
+- [ ] Deploy to `uzvoice.sukoon.uz` on kronk (requested 2026-12-16): (1) pull + restart puts `/stt` and `/tts` live with the current voices; (2) `deploy_indextts.sh` adds IndexTTS as its own service if the L4 has ~8 GB free with the LLM loaded. `deploy_indextts.sh undo` goes back. Not run yet.
 - [ ] Decide where it runs: kronk is public but has only 24 GB, shared with the LLM; the on-prem computer can't be reached from outside without IT
 - [ ] Seniors test and give their verdict on STT and on TTS
 - [ ] Licenses shown to them: GigaAM MIT; `girl` CC-BY-4.0; IndexTTS bilibili license (commercial use allowed under its size limits); `mms` **non-commercial, can't be used in production**
