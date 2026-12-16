@@ -366,6 +366,9 @@ Training datasets also have their own licenses (see the dataset table). A model 
 - **IndexTTS installed and Uzbek weights exported on the on-prem computer (reported 2026-12-16):** 198 fine-tuned tensors loaded, 0 unexpected, 96 adapters merged, step 3000. Only a harmless `gradient_checkpointing` deprecation warning. The Uzbek `gpt.pth` is active. Listening test not done yet.
 - [x] Ubuntu installed · [x] GPU driver · [x] repo + venv (`setup.sh`) · [x] fine-tuned checkpoint copied from kronk · [ ] IndexTTS set up · [ ] kronk + LLM installed · [ ] demo moved
 
+- **Full agent on the on-prem computer (2026-12-16):** can use kronk's LLM through an outgoing `ssh -L 11435:localhost:11435`, with IndexTTS running locally. Commands given, result not reported yet. IndexTTS on the public site needs a connection into the office: waiting for approval.
+- **Agent page accepts uploaded recordings (2026-12-16)** next to the microphone and typing (up to 60 s, 25 MB). Syntax-checked, not run yet.
+
 ### Senior approval before production (requested by the user, 2026-12-15)
 
 After IndexTTS works, deploy it to the check website so the seniors can test STT and TTS **themselves**. Nothing goes to production until they approve.
@@ -377,7 +380,9 @@ After IndexTTS works, deploy it to the check website so the seniors can test STT
   - both end with a verdict (approve / not ready), saved with name, time and exact model version (for IndexTTS also the copied clip) in `demo_logs/verdicts.jsonl`. Voices with a non-commercial or unchecked license (`mms`) can't be approved.
   - `agent_demo.py --no-llm` serves only these two pages, so kronk isn't needed. `demo_report.py` shows the results.
   - Names are typed, not verified (shared access code), so confirm each approval with the person directly.
-- [ ] Deploy to `uzvoice.sukoon.uz` on kronk (requested 2026-12-16): (1) pull + restart puts `/stt` and `/tts` live with the current voices; (2) `deploy_indextts.sh` adds IndexTTS as its own service if the L4 has ~8 GB free with the LLM loaded. `deploy_indextts.sh undo` goes back. Not run yet.
+- [ ] Deploy to `uzvoice.sukoon.uz` on kronk (requested 2026-12-16): (1) pull + restart puts `/stt` and `/tts` live with the current voices; (2) `deploy_indextts.sh` adds IndexTTS as its own service if the L4 has ~8 GB free with the LLM loaded. `deploy_indextts.sh undo` goes back.
+  - (1) done 2026-12-16: the new version runs on kronk with voices `mms`, `girl`; ready 28 s after a restart (nginx shows "Bad gateway" meanwhile). Pages not yet confirmed opening through the domain.
+  - (2) blocked: L4 has **6384 MiB free** of 23034 with the LLM loaded (16182 used). The script wants 8000 as a reserve; the model card says ~6 GB. Next: measure IndexTTS's real use on the on-prem computer, then choose between squeezing it in and a smaller LLM (`gemma-4-E4B`).
 - [ ] Decide where it runs: kronk is public but has only 24 GB, shared with the LLM; the on-prem computer can't be reached from outside without IT
 - [ ] Seniors test and give their verdict on STT and on TTS
 - [ ] Licenses shown to them: GigaAM MIT; `girl` CC-BY-4.0; IndexTTS bilibili license (commercial use allowed under its size limits); `mms` **non-commercial, can't be used in production**

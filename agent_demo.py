@@ -1,6 +1,6 @@
 """Demo: a simple Uzbek voice agent in the browser.
 
-Press the microphone button, ask something in Uzbek, hear the answer.
+Press the microphone button (or upload a recording), ask something in Uzbek, hear the answer.
     speech -> ASR (GigaAM) -> LLM (kronk) -> TTS -> speech
 
 On the server (kronk must be running, venv active; run it inside tmux):
@@ -365,6 +365,12 @@ def make_handler(agent: Agent, code: str):
             self.end_headers()
             self.wfile.write(body)
 
+        def audio_suffix(self) -> str:
+            """File type of an uploaded recording: the file's own extension, else its content type."""
+            ext = "." + self.headers.get("X-Ext", "").lower()
+            kind = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            return ext if ext in AUDIO_EXTS else SUFFIX.get(kind, ".webm")
+
         def do_GET(self):
             path = self.path.split("?")[0]
             if path == "/info":
@@ -410,9 +416,7 @@ def make_handler(agent: Agent, code: str):
                     agent.log("feedback", record)
                     return self.send_json({"ok": True})
                 if self.path == "/stt-test":
-                    kind = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-                    ext = "." + self.headers.get("X-Ext", "").lower()
-                    result = agent.test_stt(data, ext if ext in AUDIO_EXTS else SUFFIX.get(kind, ".webm"), who)
+                    result = agent.test_stt(data, self.audio_suffix(), who)
                     print(f"[{who or '?'}] STT test: {result['timings']} {result['text'][:100]}", flush=True)
                     return self.send_json(result)
                 if self.path == "/tts-test":
@@ -429,8 +433,7 @@ def make_handler(agent: Agent, code: str):
                     agent.history.pop(session, None)
                     return self.send_json({"ok": True})
                 if self.path == "/talk":
-                    kind = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-                    events = agent.stream_audio(session, data, SUFFIX.get(kind, ".webm"), who, voice)
+                    events = agent.stream_audio(session, data, self.audio_suffix(), who, voice)
                 elif self.path == "/text":
                     events = agent.stream_text(session, str(json.loads(data or b"{}").get("text", "")), who,
                                                voice)
@@ -493,7 +496,7 @@ PAGE = r"""<!doctype html>
   * { box-sizing: border-box; }
   body { margin:0; background:var(--bg); color:var(--ink);
          font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-  main { max-width: 720px; margin: 0 auto; padding: 24px 16px 200px; }
+  main { max-width: 720px; margin: 0 auto; padding: 24px 16px 260px; }
   h1 { font-size: 1.5rem; margin: 0 0 4px; letter-spacing: -0.01em; }
   .sub { color: var(--muted); margin: 0 0 20px; }
   .models { display:flex; flex-wrap:wrap; gap:8px; margin-bottom: 20px; }
@@ -525,6 +528,8 @@ PAGE = r"""<!doctype html>
   @media (prefers-reduced-motion: reduce) { #mic.rec { animation:none; } #mic { transition:none; } }
   #status { color: var(--muted); font-size:.9rem; min-height: 1.4em; text-align:center; }
   form { display:flex; gap:8px; width:100%; }
+  #form { flex-wrap:wrap; justify-content:center; }
+  #form input[type=text] { flex-basis:200px; }
   input[type=text] { flex:1; min-width:0; padding:9px 12px; border-radius:10px; border:1px solid var(--line);
          background:var(--card); color:var(--ink); font:inherit; }
   .fb { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; align-items:center; }
@@ -591,6 +596,8 @@ PAGE = r"""<!doctype html>
   <form id="form">
     <input type="text" id="text" placeholder="Yoki savolni yozing..." autocomplete="off" aria-label="Savolni yozing">
     <button class="btn" type="submit">Yuborish</button>
+    <button class="btn" type="button" id="pick" title="Eng ko'pi 60 soniya, 25 MB">Audio yuklash</button>
+    <input type="file" id="file" accept="audio/*,.m4a,.ogg,.oga,.opus,.amr,.webm,.flac" hidden>
     <button class="btn" type="button" id="reset">Yangi suhbat</button>
   </form>
 </div></div>
@@ -641,7 +648,7 @@ fetch('/info').then(r => r.json()).then(m => {
 });
 
 function status(t) { $('status').textContent = t; }
-function setBusy(b) { busy = b; $('mic').disabled = b; }
+function setBusy(b) { busy = b; $('mic').disabled = $('pick').disabled = b; }
 
 function add(who, text, extra) {
   $('empty')?.remove();
@@ -722,10 +729,10 @@ function feedback(id) {
   return box;
 }
 
-async function send(path, body, type) {
+async function send(path, body, type, ext) {
   setBusy(true); status('Javob tayyorlanmoqda...');
   try {
-    const r = await fetch(path, {method: 'POST', body, headers: headers({'Content-Type': type})});
+    const r = await fetch(path, {method: 'POST', body, headers: headers({'Content-Type': type, 'X-Ext': ext || ''})});
     if (!r.ok) throw new Error((await r.json()).error || 'Xatolik');
     const live = liveAnswer(), reader = r.body.getReader(), decoder = new TextDecoder();
     let buf = '', failed = '';
@@ -808,6 +815,23 @@ $('mic').onclick = async () => {
   $('mic').classList.add('rec'); $('mic').setAttribute('aria-label', 'To\'xtatish va yuborish');
   status(watcher ? 'Tinglayapman... gapirib bo\'lganingizda o\'zim to\'xtayman'
                  : 'Tinglayapman... tugatish uchun yana bosing');
+};
+
+// A recorded question from a file goes the same way as a spoken one.
+$('pick').onclick = () => {
+  if (recorder && recorder.state === 'recording') { status('Avval yozishni tugating.'); return; }
+  $('file').click();
+};
+$('file').onchange = () => {
+  const f = $('file').files[0];
+  if (f && !busy) {
+    if (!f.size || f.size > 25 * 1024 * 1024) status('Fayl bo\'sh yoki juda katta (25 MB dan oshmasin).');
+    else {
+      stopAudio();
+      send('/talk', f, f.type || 'application/octet-stream', (f.name.match(/\.(\w+)$/) || ['', ''])[1]);
+    }
+  }
+  $('file').value = '';
 };
 
 $('auto').checked = store.get('auto') !== '0';
