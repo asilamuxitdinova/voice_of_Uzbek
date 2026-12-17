@@ -374,6 +374,33 @@ Training datasets also have their own licenses (see the dataset table). A model 
 - **Full agent on the on-prem computer (2026-12-16):** can use kronk's LLM through an outgoing `ssh -L 11435:localhost:11435`, with IndexTTS running locally. Commands given, result not reported yet. IndexTTS on the public site needs a connection into the office: waiting for approval.
 - **Agent page accepts uploaded recordings (2026-12-16)** next to the microphone and typing (up to 60 s, 25 MB). Syntax-checked, not run yet.
 
+- **Gapiring judged better by the user (2026-12-16)** after listening: the leading voice for production. Scores from the seniors are still to come.
+
+### Path to production (proposed 2026-12-16, not decided)
+
+1. **Scope:** one job, one channel (website or phone), and who takes over when the agent can't help. Still open, and everything below depends on it.
+2. **Approval** by the seniors (checklist below).
+3. **Gaps to close:** (a) the LLM knows nothing about the company, so it needs approved answers and a hand-over to a person; (b) no measured WER on real calls; (c) the demo answers one person at a time (`Agent.lock`); (d) latency never measured; (e) monitoring, backups, data retention and consent, security review.
+4. **Pilot** with a few real users and a person watching, then widen step by step.
+
+**First channel: phone calls (user, 2026-12-16).** What this adds:
+- A connection to the company's phone system (unknown yet: which one, where it runs, SIP or not). If it is inside the office, the on-prem computer could reach it over the internal network, with no public access needed.
+- Turn-taking on the server: end-of-speech detection, stopping when the caller interrupts, silence and hang-up handling. The browser does part of this now.
+- Phone-quality sound (usually 8 kHz). `test_set/` holds real calls, so it is the right test once the references are ready. Gapiring must also be judged through a phone.
+- Hand-over to a human operator, and a recording notice at the start of the call.
+- To check with a lawyer: where callers' recordings may be stored. kronk is in the USA (us-central1); Uzbek law has rules on keeping citizens' personal data inside the country. Also matters for `test_set/` and `demo_logs/` there now.
+
+Licenses are fine for the leading set: GigaAM MIT, Gemma 4 Apache-2.0, Gapiring CC BY 4.0 with credit. Still to check: the licenses of the data the fine-tuned ASR was trained on.
+
+### Lag on the check website and server cleanup (2026-12-16)
+
+- **The lag is the Gapiring voice, not STT.** kronk's log of the last two spoken turns: ASR 0.67 s and 0.44 s, LLM about 1 s, voice **5.6-5.7 s**, total 7.2-7.3 s. With `mms`/`girl` the voice took about 0.4 s.
+- **Cause:** Gapiring used all 8 processor threads. Same 5.8 s sentence on kronk: 1 thread 4.2 s, **2 threads 2.9 s**, 4 threads 3.6 s, 8 threads 8.8 s. `agent_demo.py` now uses 2 (`GAPIRING_THREADS` changes it). Not deployed yet. Possible next step: send the sound while it is being made (first piece after 0.12 s in the same test).
+- No `stt_tests.jsonl`, `tts_tests.jsonl` or `verdicts.jsonl` on kronk yet, so no test was submitted on `/stt` or `/tts` there. The agent page has 106 logged turns and 89 recordings.
+- **Cleanup:** kronk's disk is 86% full (165 of 193 GB, 29 GB free). `cleanup_kronk.sh` lists, and with `--yes` deletes, about 125 GB: training data (40 GB), language models the demo doesn't use (45 GB), `comp_vision_project`, `go-json-tuner`, MFA packages and raw data, old speech models. Run in list mode only so far; **nothing deleted yet**.
+- **Copy before cleanup (user, 2026-12-17):** everything on kronk goes to the on-prem computer first. `pull_from_kronk.sh`, run on-prem, copies it to `~/kronk_backup` (131 GB, or 15.5 GB with `--small`) and compares checksums. Only its list mode has been tested; the copy is not done yet. `cleanup_kronk.sh --yes` waits until it prints `ALL FILES MATCH`.
+- kronk also serves the MFA website (`mfa-web` service, nginx `adaptive-mfa`), which is the user's own project and stays.
+
 ### Senior approval before production (requested by the user, 2026-12-15)
 
 After IndexTTS works, deploy it to the check website so the seniors can test STT and TTS **themselves**. Nothing goes to production until they approve.
@@ -436,5 +463,6 @@ After IndexTTS works, deploy it to the check website so the seniors can test STT
 
 ## Open questions
 
-- What is the agent for (phone support, booking, general assistant)? This decides the Phase 3 training data.
+- Which job does the agent do first? The channel is decided (phone calls, 2026-12-16); the question types are not. This decides the Phase 3 training data.
+- Which phone system does the company use, and can it connect a SIP client?
 - Does kronk/yzma support loading a LoRA adapter on top of a base GGUF, or do we need to merge?

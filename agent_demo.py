@@ -140,7 +140,10 @@ class GapiringTTS:
         if self.voice not in ("f1", "m1") or self.manner not in manners("operator") or len(parts) > 2:
             raise ValueError(f"use gapiring-f1 or gapiring-m1, then one of {manners('operator')}")
         if GapiringTTS.model is None:
-            GapiringTTS.model = Gapiring("large", revision=self.REVISION)
+            # More threads is slower here: on kronk (4 cores) one 5.8 s sentence took 2.9 s with
+            # 2 threads, 3.6 s with 4 and 8.8 s with 8 (measured 2026-12-16).
+            threads = int(os.environ.get("GAPIRING_THREADS", "2"))
+            GapiringTTS.model = Gapiring("large", revision=self.REVISION, threads=threads)
         self.name = name
         self.detail = f"Gapiring v2 large int8 ({self.REVISION[:7]}), {self.voice}, operator/{self.manner}"
 
