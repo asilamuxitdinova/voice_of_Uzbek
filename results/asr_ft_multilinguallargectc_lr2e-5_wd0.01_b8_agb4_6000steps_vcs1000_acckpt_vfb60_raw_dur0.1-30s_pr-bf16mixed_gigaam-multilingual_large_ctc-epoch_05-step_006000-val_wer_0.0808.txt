@@ -1,10 +1,10 @@
-model: /home/asila/voice_of_Uzbek/checkpoints/models/multilinguallargectc_lr2e-5_wd0.01_b8_agb4_6000steps_vcs1000_acckpt_vfb60_raw_dur0.1-30s_pr-bf16mixed/gigaam-multilingual_large_ctc-epoch=05-step=006000-val_wer=0.0808.ckpt
+model: checkpoints/models/multilinguallargectc_lr2e-5_wd0.01_b8_agb4_6000steps_vcs1000_acckpt_vfb60_raw_dur0.1-30s_pr-bf16mixed/gigaam-multilingual_large_ctc-epoch=05-step=006000-val_wer=0.0808.ckpt
 beams: 1
 samples: 100
 WER: 12.3%
 WER (fair): 9.9%
 CER (fair): 1.5%
-avg seconds per sample: 0.36
+avg seconds per sample: 0.12
 
 REF: qayta qurish sa'y harakatlarini erkin tanqid qilish vashington ichidagi shaxslarga qayta qurish bitimlarini taqdim qilishga qaratilgan
 HYP: qayta qurish sa'yharakatlarini erkin tanqid qilish vashington ichidagi shaxslarga qayta qurish bitimlarini taqdim qilishga qaratilgan

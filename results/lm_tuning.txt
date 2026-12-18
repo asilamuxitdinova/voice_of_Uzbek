@@ -1,0 +1,79 @@
+ASR: /home/asila/voice_of_Uzbek/checkpoints/models/multilinguallargectc_lr2e-5_wd0.01_b8_agb4_6000steps_vcs1000_acckpt_vfb60_raw_dur0.1-30s_pr-bf16mixed/gigaam-multilingual_large_ctc-epoch=04-step=005000-val_wer=0.0814.ckpt
+LM: data/lm/uz_4gram.bin  beam 32
+
+FLEURS dev (200 clips), fair WER: greedy 10.40%
+alpha \ beta     0.0     0.5     1.0     1.5     2.0     3.0
+0.2             9.59    9.44    9.38    9.38    9.65    9.71
+0.3             9.83    9.62    9.44    9.38    9.38    9.68
+0.4            10.10    9.80    9.77    9.56    9.65    9.74
+0.5            10.28   10.04    9.95    9.83    9.89    9.80
+0.7            11.02   10.78   10.75   10.49   10.40   10.04
+0.9            12.52   12.19   11.86   11.59   11.32   10.78
+1.2            18.27   17.38   16.39   15.67   15.10   13.54
+Best: alpha 0.2, beta 1.0: 9.38% (greedy 10.40%)
+
+FLEURS test (100 clips), alpha 0.2 beta 1.0:
+  greedy: WER (fair) 10.43%  CER (fair) 1.61%
+  KenLM:  WER (fair) 8.32%  CER (fair) 1.40%   (+3 ms decoding per clip)
+
+Sentences the LM changed: 60 of 100. First 15:
+  REF:    qayta qurish sa'y harakatlarini erkin tanqid qilish vashington ichidagi shaxslarga qayta qurish bitimlarini taqdim qilishga qaratilgan
+  greedy: qayta qurish sa'yharakatlarini erkin tanqid qilish vashington ichidagi shaxslarga qayta qurish bitimlarini taqdim qilishga qaratilgan  (12%)
+  KenLM:  qayta qurish say harakatlarini erkin tanqid qilish vashington ichidagi shaxslarga qayta qurish bitimlarini taqdim qilishga qaratilgan  (6%)
+
+  REF:    shuningdek u suvga tushgan har qanday narsaga hamla qilgan hattoki t rex kabi bahaybat dinozavrlar ham unga bas kela olmagan
+  greedy: shuningdek u suvga tushgan har qanday narsaga hamla qilgan hattoki tirex kabi bahayva dinozavrlar ham unga bas kela olmagan  (15%)
+  KenLM:  shuningdek u suvga tushgan har qanday narsaga hamla qilgan hattoki tirex kabi bahay va dinozavrlar ham unga bas kela olmagan  (20%)
+
+  REF:    internetdan urush muhiti kursi deb izlash hoynahoy mahalliy kompaniya manzilini chiqarib beradi
+  greedy: internetdan urush muhiti kursi deb izlash honnahol mahalliy kompaniya manzilini chiqarib beradi  (8%)
+  KenLM:  internetdan urush muhiti kursi deb izlash hoynahoy mahalliy kompaniya manzilini chiqarib beradi  (0%)
+
+  REF:    u dastlab greyt yarmutdagi jeyms paget shifoxonasiga yotqizildi
+  greedy: u dastlab greayt yarmutdagi james paget shifoxonasiga yotqizildi  (25%)
+  KenLM:  u dastlab great yarmutdagi james paket shifoxonasiga yotqizildi  (38%)
+
+  REF:    u januniy afrikadagi asosiy diqqatga sazovor manzillardan biridir hamda janubiy afrika milliy parklarining sanparks flagmani sanaladi
+  greedy: u janubiy afrikadagi asosiy diqqatga sazovor manzillardan biridir hamda janubiy afrika milliy parklarining sansparks flagmani sanaladi  (12%)
+  KenLM:  u janubiy afrikadagi asosiy diqqatga sazovor manzillardan biridir hamda janubiy afrika milliy parklarining san park flagmani sanaladi  (19%)
+
+  REF:    inshootlarga chizish yoki qirib grafiti tushirish orqali joyning ko'rkini buzmang
+  greedy: inshootlarga chizish yoki qirib grafiti tushirish orqali joyning ko'rkini buzmang  (0%)
+  KenLM:  inshootlarga chizish yoki qirib grafiki tushirish orqali joyning ko'rkini buzmang  (10%)
+
+  REF:    chang'i uchish marshrutini piyoda yurish marshruti sifatida tasavvur qiling
+  greedy: chang'i uchish mashrutini piyoda yurish mashruti sifatida tasavvur qiling  (22%)
+  KenLM:  chang'i uchish marshrutini piyoda yurish marshruti sifatida tasavvur qiling  (0%)
+
+  REF:    yunonistondagi bilim pasayishi bilan g'arb o'zining grek falsafiy va ilmiy negizlaridan uzilib qoldi
+  greedy: yunonistondagi bilim pasayishi bilan g'arb o'zining grekfalsafiy va ilmiy negizlaridan uzilib qoldi  (15%)
+  KenLM:  yunonistondagi bilim pasayishi bilan g'arb o'zining grek falsafiy va ilmiy negizlaridan uzilib qoldi  (0%)
+
+  REF:    boshqa tomondan muzli va qorli sharoitlar ko'pchilik mamlakatlarda oddiy holatdir va yo'l harakati yil davomida deyarli uzluksiz davom etadi
+  greedy: boshqa tomondan muzdiy va qorli sharoitlar ko'pchilik mamlakatlarda oddiy holatdir va yo'l harakati yil davomida deyarli uzluksiz davom etadi  (5%)
+  KenLM:  boshqa tomondan muzday va qorli sharoitlar ko'pchilik mamlakatlarda oddiy holatdir va yo'l harakati yil davomida deyarli uzluksiz davom etadi  (5%)
+
+  REF:    plitvits ko'llari milliy bog'i qalin o'rmonlarga ega unda asosan qora qayin qoraqarag'ay archa daraxtlari mavjud va unda alp va o'rta yer dengizi hududi o'simliklari bor
+  greedy: plitvits ko'llari milliy bog'i qalin o'rmonlarga ega unda asosan qoraqayin qoraqarag'ay archa daraxtlari mavjud va unda alp va o'rtayer dengizi hududi o'simliklari bor  (16%)
+  KenLM:  plitvits ko'llari milliy bog'i qalin o'rmonlarga ega unda asosan qora qayin qora qarag'ay archa daraxtlari mavjud va unda alp va o'rta yer dengizi hududi o'simliklari bor  (8%)
+
+  REF:    kecha martelli to'qqiz nafar a'zodan tarkib topgan yangi muvaqqat saylov kengashi cep oldida qasamyod keltirdi
+  greedy: kecha marteli to'qqiz nafar a'zodan tarki topgan yangi muvaqqat saylov kengashi sep oldida qasamyod keltirdi  (20%)
+  KenLM:  kecha marteli to'qqiz nafar a'zodan tarkib topgan yangi muvaqqat saylov kengashi sep oldida qasamyod keltirdi  (13%)
+
+  REF:    misr o'liklar vodiysidagi giza platosi yoki giza qabristoni bir qancha piramidalar ularning eng yirigi buyuk piramida bir nechta kichik qabrlar bir qancha ibodatxonalar va buyuk sfinksni o'z ichiga oladi
+  greedy: misr o'liklar vodiysida giza palatasi yoki kisa qabristoni bir qancha piramidalar ularning eng yirigi buyuk piramida bir nechta kichik qabrlar bir qancha ibodatxonalar va buyuk sfinkni o'z ichiga oladi  (14%)
+  KenLM:  misr o'liklar vodiysida giza palatasi yoki giza qabristoni bir qancha piramidalar ularning eng yirigi buyuk piramida bir nechta kichik qabrlar bir qancha ibodatxonalari va buyuk spinni o'z ichiga oladi  (14%)
+
+  REF:    mau harakati tomonidan tashkillashtirilgan mustaqillik uchun kurash vaqtida shahardagi tinch namoyish oliy yo'lboshchi tupua tamasese lealofi iii ning o'ldirilishiga olib keldi
+  greedy: mau harakati tomonidan tashkillashtirilgan mustaqillik uchun kurash vaqtida shahardagi tinch namoyish oliy yo'lboshchi tupoa tamasese lialofe uchning o'ldirilishiga olib keldi  (19%)
+  KenLM:  mau harakati tomonidan tashkillashtirilgan mustaqillik uchun kurash vaqtida shahardagi tinch namoyish oliy yo'lboshchi tupo tamasese lialofe uch ning o'ldirilishiga olib keldi  (14%)
+
+  REF:    faa da'vo qilishicha nextgen samolyotlarga qisqa yo'nalishda uchish va har yili millionlab gallon yonilg'ini tejash hamda uglerod chiqindilarini kamaytirish imkonini beruvchi tizimdir
+  greedy: faa da'vo qilishicha next gen samolyotlarga qisqa yo'nalishda uchish va har yili millionlab gallon yonilg'ini tejash hamda uglerod chiqindilarini kamaytirish imkonini beruvchi tizimdir  (9%)
+  KenLM:  faa da'vo qilishicha next gen samolyotlarga qisqa yo'nalishda uchish va har yili millionlab gallon yoqilg'ini tejash hamda uglerod chiqindilarini kamaytirish imkonini beruvchi tizimdir  (14%)
+
+  REF:    goma yetarli darajada xavfsiz bo'lsada gomadan tashqariga har qanday tashriflar shimoliy kivu viloyatida doimiy uchrab turuvchi mushtlashuvlar holatini tushunish uchun o'rganib chiqilishi kerak
+  greedy: goma yetarli darajada xavfsiz bo'lsa da gomadan tashqariga har qanday tashriflar shimoliy kiva viloyatida doiy ichrab turuvchi mushtlashuvlar holatini tushunish uchun o'rganib chiqilishi kerak  (22%)
+  KenLM:  goma yetarli darajada xavfsiz bo'lsa da gomadan tashqariga har qanday tashriflar shimoliy kiv viloyatida doimiy uchrab turuvchi mushtlashuvlar holatini tushunish uchun o'rganib chiqilishi kerak  (13%)
+
