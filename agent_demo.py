@@ -205,6 +205,8 @@ class Agent:
         if asr.endswith(".ckpt"):
             step = re.search(r"step=0*(\d+)", asr)
             asr = "GigaAM (fine-tuned" + (f", {step.group(1)} steps)" if step else ")")
+        if getattr(self.asr, "lm", None):  # beam search with KenLM (ASR_LM, see asr_baseline.LMDecoder)
+            asr += f" + {self.asr.lm.label()}"
         return {"asr": asr, "llm": self.llm, "tts": self.tts_label}
 
     def voice(self, name: str) -> str:

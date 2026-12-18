@@ -15,6 +15,9 @@ Options:
     --beams 1     greedy decoding for Whisper models (faster). Default is 5 beams, which is also
                   what transformers uses when nothing is set, so all earlier results used 5
     --n 300       more FLEURS clips = more reliable number
+    --lm data/lm/uz_4gram.bin [--alpha 0.5 --beta 1.0]
+                  GigaAM: beam search with a KenLM language model (build_lm.sh, tune_lm.py);
+                  result files get "_lm" in their name
 
 Two scores are reported: "basic" (the original) and "fair" (numbers as words,
 Cyrillic->Latin), see uz_text.py. Use the fair score from now on.
@@ -146,6 +149,57 @@ def split_long_audio(array, sr: int, max_s: float = 24.0, min_s: float = 12.0):
     return pieces
 
 
+class LMDecoder:
+    """CTC beam search with a KenLM word n-gram (pyctcdecode), instead of GigaAM's greedy decoding.
+
+    The LM only re-ranks spellings the acoustic model already finds plausible, so it fixes words
+    that sound alike or were cut short; it cannot hear words the model missed completely.
+    Settings come from the environment, so asr_baseline.py, tune_lm.py and agent_demo.py share them:
+        ASR_LM=data/lm/uz_4gram.bin   the binary LM from build_lm.sh (unset = greedy, as before)
+        ASR_LM_ALPHA=0.5              LM weight
+        ASR_LM_BETA=1.0               bonus per word (stops the LM from preferring fewer, longer words)
+        ASR_LM_BEAM=32                beam width
+    unigrams.txt next to the LM (also from build_lm.sh) lists its words; pyctcdecode needs it.
+    """
+
+    def __init__(self, vocab, lm_path: str, alpha: float, beta: float, beam: int):
+        try:
+            from pyctcdecode import build_ctcdecoder
+        except ImportError:
+            raise SystemExit("The LM needs: pip install pygtrie && pip install --no-deps pyctcdecode==0.5.0 "
+                             "&& pip install https://github.com/kpu/kenlm/archive/master.zip")
+        if not os.path.isfile(lm_path):
+            raise SystemExit(f"LM not found: {lm_path} (build it with build_lm.sh)")
+        uni_path = os.path.join(os.path.dirname(lm_path), "unigrams.txt")
+        unigrams = None
+        if os.path.isfile(uni_path):
+            unigrams = [w for w in open(uni_path, encoding="utf-8").read().split("\n") if w]
+        else:
+            print(f"WARNING: {uni_path} is missing; beam search works worse without it.")
+        labels = list(vocab) + [""]  # GigaAM's blank is the last class
+        self.alpha, self.beta, self.beam, self.path = alpha, beta, beam, lm_path
+        self.decoder = build_ctcdecoder(labels, kenlm_model_path=lm_path, unigrams=unigrams,
+                                        alpha=alpha, beta=beta)
+
+    @classmethod
+    def from_env(cls, vocab):
+        path = os.environ.get("ASR_LM", "").strip()
+        if not path:
+            return None
+        return cls(vocab, path, float(os.environ.get("ASR_LM_ALPHA", "0.5")),
+                   float(os.environ.get("ASR_LM_BETA", "1.0")), int(os.environ.get("ASR_LM_BEAM", "32")))
+
+    def set_weights(self, alpha: float, beta: float):
+        self.decoder.reset_params(alpha=alpha, beta=beta)
+        self.alpha, self.beta = alpha, beta
+
+    def __call__(self, log_probs) -> str:
+        return self.decoder.decode(log_probs, beam_width=self.beam).strip()
+
+    def label(self) -> str:
+        return f"KenLM {os.path.basename(self.path)} a={self.alpha} b={self.beta} beam={self.beam}"
+
+
 class GigaAMASR:
     """Wraps GigaAM so it can be used like the Whisper pipeline (array in, text out)."""
 
@@ -191,6 +245,36 @@ class GigaAMASR:
             print(f"Loaded {len(checkpoint['state_dict'])} tensors"
                   + (f" ({len(unexpected)} unused, e.g. {unexpected[:2]})" if unexpected else ""))
         self.model = self.model.to("cuda" if torch.cuda.is_available() else "cpu").eval()
+        tokenizer = self.model.model.decoding.tokenizer
+        self.lm = LMDecoder.from_env(tokenizer.vocab) if getattr(tokenizer, "charwise", False) else None
+        if self.lm is None and os.environ.get("ASR_LM", "").strip():
+            raise SystemExit("ASR_LM is set, but this GigaAM uses sentencepiece tokens; only the "
+                             "character models are supported.")
+        if self.lm:
+            print(f"Decoding with {self.lm.label()}")
+
+    def log_probs(self, array, sr: int) -> list:
+        """Per-frame log-probabilities (numpy, frames x 71) for each piece of up to 24 s."""
+        import tempfile
+
+        import soundfile as sf
+
+        inner, out = self.model.model, []
+        for piece in split_long_audio(array, sr):
+            if len(piece) < sr // 10:
+                continue
+            with tempfile.NamedTemporaryFile(suffix=".wav") as tmp:
+                sf.write(tmp.name, piece, sr, subtype="PCM_16")
+                with torch.inference_mode():
+                    wav, length = inner.prepare_wav(tmp.name)
+                    encoded, encoded_len = inner.forward(wav, length)
+                    lp = inner.head(encoder_output=encoded)
+            out.append(lp[0, : int(encoded_len[0])].float().cpu().numpy())
+        return out
+
+    def decode(self, pieces: list) -> str:
+        """log_probs() output -> text, with the LM."""
+        return " ".join(t for t in (self.lm(lp) for lp in pieces) if t)
 
     @staticmethod
     def _read_checkpoint(path: str) -> dict:
@@ -208,6 +292,8 @@ class GigaAMASR:
 
         import soundfile as sf
 
+        if self.lm:
+            return self.decode(self.log_probs(array, sr))
         texts = []
         for piece in split_long_audio(array, sr):  # GigaAM refuses audio longer than 25 s
             if len(piece) < sr // 10:
@@ -282,7 +368,7 @@ DEFAULT_BEAMS = 5  # what transformers uses by default; all Whisper results befo
 
 def transcribe(asr, array, sr, beams: int = DEFAULT_BEAMS) -> str:
     if isinstance(asr, (GigaAMASR, ElevenLabsASR)):
-        return asr(array, sr)  # GigaAM: CTC greedy decoding; ElevenLabs: cloud. --beams does not apply
+        return asr(array, sr)  # GigaAM: CTC greedy, or beam search with ASR_LM; ElevenLabs: cloud
     # Always pass num_beams: transformers' ASR pipeline silently defaults to 5 beams.
     gen = {"language": "uzbek", "task": "transcribe", "num_beams": beams}
     out = asr({"raw": array, "sampling_rate": sr}, generate_kwargs=gen)
@@ -296,6 +382,8 @@ def out_name(model: str, beams: int, suffix: str = "") -> str:
     name = f"results/asr_{re.sub(r'[/@=]', '_', model)}"
     if beams != DEFAULT_BEAMS and not is_gigaam(model) and not is_api(model):
         name += f"_beam{beams}"
+    if is_gigaam(model) and os.environ.get("ASR_LM", "").strip():
+        name += "_lm"
     return name + (f"_{suffix}" if suffix else "") + ".txt"
 
 
@@ -316,6 +404,8 @@ def run_fleurs(asr, args):
     out_path = out_name(args.model, args.beams)
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(f"model: {args.model}\nbeams: {args.beams}\nsamples: {len(ds)}\n")
+        if getattr(asr, "lm", None):
+            f.write(f"decoding: {asr.lm.label()}\n")
         f.write(f"WER: {wer_b:.1f}%\nWER (fair): {wer_f:.1f}%\nCER (fair): {cer_f:.1f}%\n")
         f.write(f"avg seconds per sample: {elapsed / len(ds):.2f}\n\n")
         for r, h in zip(refs, hyps):
@@ -376,6 +466,8 @@ def run_dir(asr, args):
     out_path = out_name(args.model, args.beams, os.path.basename(folder))
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(f"model: {args.model}\nbeams: {args.beams}\nfolder: {folder}\n")
+        if getattr(asr, "lm", None):
+            f.write(f"decoding: {asr.lm.label()}\n")
         f.write(f"files: {len(files)} ({len(refs)} with reference .txt)\n")
         if s:
             f.write(f"WER: {s[0]:.1f}%\nWER (fair): {s[1]:.1f}%\nCER (fair): {s[2]:.1f}%\n")
@@ -405,7 +497,15 @@ def main():
     p.add_argument("--refs", help="folder with the reference <name>.txt files (default: --audio-dir)")
     p.add_argument("--beams", type=int, default=DEFAULT_BEAMS,
                    help="Whisper beam search width (default 5; 1 = greedy, faster)")
+    p.add_argument("--lm", help="GigaAM only: KenLM binary from build_lm.sh (same as ASR_LM=...)")
+    p.add_argument("--alpha", type=float, help="LM weight (ASR_LM_ALPHA, default 0.5)")
+    p.add_argument("--beta", type=float, help="word bonus (ASR_LM_BETA, default 1.0)")
+    p.add_argument("--lm-beam", type=int, help="LM beam width (ASR_LM_BEAM, default 32)")
     args = p.parse_args()
+    for value, env in ((args.lm, "ASR_LM"), (args.alpha, "ASR_LM_ALPHA"), (args.beta, "ASR_LM_BETA"),
+                       (args.lm_beam, "ASR_LM_BEAM")):
+        if value is not None:
+            os.environ[env] = str(value)
 
     print(f"Loading {args.model} ...")
     if is_gigaam(args.model) or is_api(args.model):
