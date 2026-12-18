@@ -73,7 +73,11 @@ sudo apt-get install -y build-essential cmake libboost-program-options-dev libbo
   libboost-thread-dev libboost-test-dev zlib1g-dev libbz2-dev liblzma-dev git
 if [ ! -x "$KENLM_DIR/build/bin/lmplz" ]; then
   [ -d "$KENLM_DIR" ] || git clone https://github.com/kpu/kenlm "$KENLM_DIR"
-  cmake -S "$KENLM_DIR" -B "$KENLM_DIR/build" -DCMAKE_BUILD_TYPE=Release
+  # Boost 1.89+ has no separate boost_system library any more (it is header-only), but KenLM
+  # still asks for it, so CMake stops. Drop it from KenLM's Boost component list.
+  perl -0pi -e 's/(find_package\(Boost[^)]*?)\s+system\b/$1/g' "$KENLM_DIR/CMakeLists.txt"
+  rm -rf "$KENLM_DIR/build"
+  cmake -S "$KENLM_DIR" -B "$KENLM_DIR/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -Wno-dev
   cmake --build "$KENLM_DIR/build" -j "$(nproc)" --target lmplz build_binary
 fi
 echo "KenLM commit: $(git -C "$KENLM_DIR" rev-parse --short HEAD)"
