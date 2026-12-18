@@ -176,7 +176,7 @@ class LMDecoder:
             unigrams = [w for w in open(uni_path, encoding="utf-8").read().split("\n") if w]
         else:
             print(f"WARNING: {uni_path} is missing; beam search works worse without it.")
-        labels = list(vocab) + [""]  # GigaAM's blank is the last class
+        labels = [str(c) for c in vocab] + [""]  # GigaAM's blank is the last class
         self.alpha, self.beta, self.beam, self.path = alpha, beta, beam, lm_path
         self.decoder = build_ctcdecoder(labels, kenlm_model_path=lm_path, unigrams=unigrams,
                                         alpha=alpha, beta=beta)

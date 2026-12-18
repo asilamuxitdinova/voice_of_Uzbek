@@ -62,7 +62,7 @@ def main():
     model = args.model or newest_checkpoint() or "ai-sage/GigaAM-Multilingual"
     print(f"ASR: {model}")
     asr = GigaAMASR(model)
-    vocab = asr.model.model.decoding.tokenizer.vocab
+    vocab = [str(c) for c in asr.model.model.decoding.tokenizer.vocab]  # an omegaconf list otherwise
     alphas = [float(a) for a in args.alphas.split(",")]
     betas = [float(b) for b in args.betas.split(",")]
     lm = LMDecoder(vocab, args.lm, alphas[0], betas[0], args.beam)
