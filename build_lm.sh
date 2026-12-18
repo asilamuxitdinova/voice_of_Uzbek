@@ -3,7 +3,8 @@
 #
 #   bash build_lm.sh                      # ON-PREM: everything below (needs the training manifest)
 #   bash build_lm.sh --tsv PATH/train.tsv # same, with the manifest somewhere else
-#   bash build_lm.sh --python-only        # KRONK: only the Python decoder (pyctcdecode + kenlm)
+#   bash build_lm.sh --python-only        # only the Python decoder (pyctcdecode + kenlm): on KRONK,
+#                                         # or on-prem again if only that step failed
 #
 # 1. Installs build tools (sudo apt) and compiles KenLM's lmplz/build_binary in ~/kenlm
 # 2. lm_text.py: training transcripts -> data/lm/text.txt + unigrams.txt (FLEURS dev/test removed)
@@ -26,12 +27,17 @@ if [ "${1:-}" = "--python-only" ]; then PYTHON_ONLY=1; shift; fi
 
 install_python() {
   say "Python decoder: pyctcdecode + kenlm into $PY"
-  sudo apt-get install -y build-essential cmake zlib1g-dev libbz2-dev liblzma-dev
+  sudo apt-get install -y build-essential cmake zlib1g-dev libbz2-dev liblzma-dev git
   # pyctcdecode 0.5.0 pins numpy<2, which has no Python 3.14 build. Its code works with numpy 2,
   # so it is installed without its pins; pygtrie is its only other runtime need.
   "$PY" -m pip install "pygtrie>=2.1,<3"
   "$PY" -m pip install --no-deps "pyctcdecode==0.5.0"
-  "$PY" -m pip install "https://github.com/kpu/kenlm/archive/master.zip"
+  # KenLM ships python/kenlm.cpp made by an old Cython, which does not compile on Python 3.13+.
+  # Make it again from kenlm.pyx with a current Cython, then build from this folder.
+  [ -d "$KENLM_DIR" ] || git clone https://github.com/kpu/kenlm "$KENLM_DIR"
+  "$PY" -m pip install "cython>=3.1"
+  "$(dirname "$PY")/cython" --cplus "$KENLM_DIR/python/kenlm.pyx" -o "$KENLM_DIR/python/kenlm.cpp"
+  "$PY" -m pip install "$KENLM_DIR"
 }
 
 check_python() {
