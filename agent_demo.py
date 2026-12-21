@@ -126,8 +126,10 @@ class RemoteTTS:
 class GapiringTTS:
     """Gapiring v2 (gapi.uz): Uzbek voices made for phone operators. Runs on the CPU, not the GPU.
 
-    Voice names: "gapiring" (female, warm) or "gapiring-<f1|m1>[-<manner>]", e.g. gapiring-m1,
+    Voice names: "gapiring" (female) or "gapiring-<f1|m1>[-<manner>]", e.g. gapiring-m1,
     gapiring-f1-calm. Manners: neutral, warm, cheerful, empathetic, calm, serious, ...
+    Without a manner in the name, GAPIRING_MANNER is used (default neutral). "warm" was the default
+    until 2026-12-21; the seniors found its laughs and emotion too much.
     """
     REVISION = "e084370b90a79c040838748da031b042ea94ea4a"  # the model version checked on 2026-12-16
     reads_numbers = True
@@ -138,7 +140,7 @@ class GapiringTTS:
         from gapiring import Gapiring, manners
         parts = name.split("-")[1:]
         self.voice = parts[0] if parts else "f1"
-        self.manner = parts[1] if len(parts) > 1 else "warm"
+        self.manner = parts[1] if len(parts) > 1 else os.environ.get("GAPIRING_MANNER", "neutral")
         if self.voice not in ("f1", "m1") or self.manner not in manners("operator") or len(parts) > 2:
             raise ValueError(f"use gapiring-f1 or gapiring-m1, then one of {manners('operator')}")
         if GapiringTTS.model is None:
