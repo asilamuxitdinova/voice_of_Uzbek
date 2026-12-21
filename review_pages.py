@@ -43,6 +43,7 @@ CSS = """
   .muted { color:var(--muted); font-size:.86rem; }
   .heard { font-size:1.12rem; overflow-wrap:anywhere; }
   .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  .pickv { display:inline-flex; align-items:center; gap:4px; margin-right:12px; }
   .voice { border-top:1px solid var(--line); padding-top:10px; display:flex; flex-direction:column; gap:8px; }
   audio { width:100%; height:40px; }
   textarea { width:100%; min-height:84px; padding:10px 12px; border-radius:10px; border:1px solid var(--line);
@@ -235,12 +236,14 @@ SAMPLES = [
 
 TTS_MAIN = """
   <h1>Matndan nutqqa (TTS)</h1>
-  <p class="sub">Matn yozing va uni har bir ovozda eshitib, solishtiring.</p>
+  <p class="sub">Matn yozing, ovozlarni tanlang va ularni eshitib, solishtiring.</p>
   <section class="card">
     <textarea id="text" maxlength="500" aria-label="O'qiladigan matn">""" + SAMPLES[0] + """</textarea>
     <div class="row" id="samples">""" + "".join(
         f'<button class="btn small" type="button">{s}</button>' for s in SAMPLES) + """</div>
-    <div class="row"><button class="btn main" type="button" id="go">Barcha ovozlarda o'qish</button></div>
+    <p class="muted">Qaysi ovozlarda o'qilsin? Har bir ovoz bir necha soniya oladi.</p>
+    <div class="row" id="pick"></div>
+    <div class="row"><button class="btn main" type="button" id="go">Tanlangan ovozlarda o'qish</button></div>
     <div class="state" id="state" role="status">Tayyor</div>
   </section>
   <div id="results"></div>
@@ -254,6 +257,13 @@ ready.then(() => {
   $('v-voice').append(new Option('tanlang', ''));
   for (const v of ok) $('v-voice').append(new Option(v, v));
   if (skipped.length) $('v-skip').textContent = 'Litsenziyasi sababli tasdiqlab bo\'lmaydi: ' + skipped.join(', ');
+  // Gapiring has many manners (gapiring-f1-serious, ...): only the base voices are ticked at first,
+  // so one sentence does not keep the server busy for a minute.
+  for (const v of info.voices) {
+    const label = el('label', 'pickv'), box = el('input');
+    box.type = 'checkbox'; box.value = v; box.checked = v.split('-').length <= 2;
+    label.append(box, ' ' + v); $('pick').append(label);
+  }
 });
 verdict('tts', () => $('v-voice').value);
 for (const b of $('samples').children) b.onclick = () => { $('text').value = b.textContent; };
@@ -290,7 +300,9 @@ $('go').onclick = async () => {
   if (!text) { $('state').textContent = 'Avval matn yozing.'; return; }
   $('go').disabled = true;
   const card = el('section', 'card'); card.append(el('p', 'heard', text));
-  const rows = info.voices.map(v => [v, voiceRow(v)]);
+  const chosen = [...$('pick').querySelectorAll('input:checked')].map(b => b.value);
+  if (!chosen.length) { $('state').textContent = 'Kamida bitta ovozni tanlang.'; $('go').disabled = false; return; }
+  const rows = chosen.map(v => [v, voiceRow(v)]);
   rows.forEach(([, row]) => card.append(row.box));
   $('results').prepend(card);
   for (const [v, row] of rows) {
