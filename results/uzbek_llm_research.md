@@ -37,7 +37,7 @@ most Uzbek tests. So the Uzbek label alone is no reason to prefer a model.
 | Model | UzLiB | License | Note |
 |---|---:|---|---|
 | Gemma 4 31B | 0.554 | Apache-2.0 | Best general open model on UzLiB |
-| **Gemma 4 26B-A4B** | **0.548** | Apache-2.0 | Almost as good, and fast: only ~4B parameters work per word. Already downloaded on kronk |
+| **Gemma 4 26B-A4B** | **0.548** | Apache-2.0 | Almost as good, and fast: only ~4B parameters work per word. Needs downloading (removed from kronk in the 17 Dec cleanup) |
 | Gemma 3 27B / 12B | 0.495 / 0.468 | Gemma terms | Older generation |
 | Qwen3.5 27B / 9B | 0.454 / 0.431 | Apache-2.0 | |
 | Llama 3.1 8B | 0.375 | Llama licence | |

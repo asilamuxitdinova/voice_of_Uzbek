@@ -27,6 +27,8 @@ recordings are saved. Everything is kept in demo_logs/ (never committed):
     demo_logs/stt_tests.jsonl, tts_tests.jsonl, verdicts.jsonl   from the two test pages
 Summary: python demo_report.py
 
+The backend's API (STT and TTS without the LLM, see API.md) is served here too when API_KEY is set.
+
 Uses only the Python standard library for the web part - nothing new to install.
 To show an improved model later: stop the demo (Ctrl+C) and start it with the new --asr-model /
 --llm. The page and the logs show which models were running.
@@ -51,6 +53,7 @@ import numpy as np
 import requests
 import soundfile as sf
 
+import backend_api
 from asr_baseline import AUDIO_EXTS, load_asr, load_audio, transcribe
 from llm_baseline import chat_stream
 from review_pages import NAV, NAV_CSS, build_pages, voice_info
@@ -271,28 +274,32 @@ class Agent:
                                "timings": timings, "asr": self.info()["asr"]})
         return {"id": turn_id, "text": text, "timings": timings}
 
+    def speak(self, text: str, voice: str):
+        """A whole text in one voice -> (audio, sample rate). The caller must hold self.lock."""
+        tts, parts = self.voices[voice], []
+        for piece in self.sentences([self.clean(text, voice)]):
+            try:
+                wav, _ = tts.synth(piece)
+            except ValueError:  # only punctuation, or characters this voice can't read
+                continue
+            parts += [wav, np.zeros(int(tts.sr * 0.15), dtype=np.float32)]
+        if not parts:
+            raise ValueError("Bu matnni o'qib bo'lmadi. O'zbekcha so'zlar yozing.")
+        return np.concatenate(parts[:-1]), tts.sr
+
     def test_tts(self, text: str, voice: str, who: str = "") -> dict:
         """TTS test page: a text read by one voice, sentence by sentence like in the agent."""
         text = text.strip()[:MAX_TTS_CHARS]
         if voice not in self.voices:
             raise ValueError("Bunday ovoz yo'q.")
-        tts, parts = self.voices[voice], []
         with self.lock:
             t0 = time.time()
-            for piece in self.sentences([self.clean(text, voice)]):
-                try:
-                    wav, _ = tts.synth(piece)
-                except ValueError:  # only punctuation, or characters this voice can't read
-                    continue
-                parts += [wav, np.zeros(int(tts.sr * 0.15), dtype=np.float32)]
+            wav, sr = self.speak(text, voice)
             took = time.time() - t0
-        if not parts:
-            raise ValueError("Bu matnni o'qib bo'lmadi. O'zbekcha so'zlar yozing.")
-        wav = np.concatenate(parts[:-1])
         buf = io.BytesIO()
-        sf.write(buf, wav, tts.sr, format="WAV", subtype="PCM_16")
+        sf.write(buf, wav, sr, format="WAV", subtype="PCM_16")
         turn_id = new_id()
-        timings = {"audio": round(len(wav) / tts.sr, 1), "tts": round(took, 2)}
+        timings = {"audio": round(len(wav) / sr, 1), "tts": round(took, 2)}
         self.log("tts_tests", {"id": turn_id, "tester": who, "text": text, "tts": voice,
                                "voice_detail": self.voice_detail(voice), "timings": timings})
         return {"id": turn_id, "audio": base64.b64encode(buf.getvalue()).decode(), "timings": timings}
@@ -426,6 +433,8 @@ def make_handler(agent: Agent, code: str):
 
         def do_GET(self):
             path = self.path.split("?")[0]
+            if path.startswith(backend_api.PREFIX):
+                return backend_api.handle(agent, self)
             if path == "/info":
                 return self.send_json({**agent.info(), "code": bool(code), "voices": list(agent.voices),
                                        "voice_info": {v: voice_info(v) for v in agent.voices}})
@@ -444,6 +453,8 @@ def make_handler(agent: Agent, code: str):
             self.send_error(404)
 
         def do_POST(self):
+            if self.path.startswith(backend_api.PREFIX):
+                return backend_api.handle(agent, self)
             session = re.sub(r"[^\w-]", "", self.headers.get("X-Session", ""))[:40] or "default"
             length = int(self.headers.get("Content-Length") or 0)
             if length > MAX_UPLOAD:

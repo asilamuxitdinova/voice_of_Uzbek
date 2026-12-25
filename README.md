@@ -213,6 +213,10 @@ python asr_baseline.py --model checkpoints/models/<exp>/<best>.ckpt --audio-dir 
 ```
 Same FLEURS / fair-WER scoring as the baseline, so the result compares directly with GigaAM (8.1%) and Kotib (6.3%).
 
+## API for the backend (STT and TTS)
+
+See [API.md](API.md). It is served by `agent_demo.py` when `API_KEY` is set.
+
 ## Demo: talk to the agent in a browser
 
 `agent_demo.py` is a small web page: press the microphone, ask in Uzbek, hear the answer.

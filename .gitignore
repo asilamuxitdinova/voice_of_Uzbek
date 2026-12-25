@@ -25,3 +25,6 @@ demo_logs/
 cloudflared
 *.webm
 *.m4a
+
+# compare_tinyasr.py: testers' words
+stt_compare.html
