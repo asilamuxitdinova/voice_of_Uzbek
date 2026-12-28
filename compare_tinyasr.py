@@ -105,9 +105,9 @@ def run_all(systems, arrays):
     return texts, seconds, durations
 
 
-def clip_wer(ref, hyp) -> float:
-    ref = norm_fair(ref)
-    return jiwer.wer(ref, norm_fair(hyp)) * 100 if ref else 0.0
+def clip_wer(ref, hyp, norm=norm_fair) -> float:
+    ref = norm(ref)
+    return jiwer.wer(ref, norm(hyp)) * 100 if ref else 0.0
 
 
 def score_table(refs, texts) -> list:
@@ -185,12 +185,13 @@ dd{margin:0 0 .6rem}pre{overflow-x:auto}</style>
 Clips where the models disagree most come first.</p>"""
 
 
-def run_recordings(systems, folder, refs_dir, header):
+def read_recordings(folder, refs_dir):
+    """(clips as in find_recordings, their audio), or None if there is nothing to test"""
     folder = os.path.abspath(os.path.expanduser(folder))
     clips = find_recordings(folder, refs_dir) if os.path.isdir(folder) else []
     if not clips:
         print(f"\nNo recordings in {folder}, skipped. Another folder: --recordings PATH")
-        return
+        return None
     usable, arrays = [], []
     for clip in clips:
         try:
@@ -203,22 +204,32 @@ def run_recordings(systems, folder, refs_dir, header):
             continue
         usable.append(clip)
         arrays.append(array)
-    clips = usable
-    if not clips:
+    if not usable:
         print(f"\nNo readable recordings in {folder}.")
-        return
-    print(f"\n{folder}: {len(clips)} recordings")
-    texts, seconds, durations = run_all(systems, arrays)
-    report = header + speed_lines(seconds, durations) + [""]
+        return None
+    print(f"\n{folder}: {len(usable)} recordings")
+    return usable, arrays
+
+
+def run_recordings(systems, folder, refs_dir, header):
+    found = read_recordings(folder, refs_dir)
+    if found:
+        texts, seconds, durations = run_all(systems, found[1])
+        write_page(folder, found[0], texts, header + speed_lines(seconds, durations) + [""])
+
+
+def write_page(folder, clips, texts, header, norm=norm_fair, table=score_table, file_name="stt_compare.html"):
+    """Scores where we know what was said, and a private page with every clip and every model's text."""
+    folder, report = os.path.abspath(os.path.expanduser(folder)), list(header)
 
     # "approved" and "corrected" texts started from our own model's output, so they favour it.
     for title, sources in (("our text corrected by the tester", ["corrected"]),
                            ("our text approved by the tester as it was", ["approved"]),
                            ("transcript files", ["transcript"])):
-        rows = [i for i, (_, ref, source) in enumerate(clips) if ref and norm_fair(ref) and source in sources]
+        rows = [i for i, (_, ref, source) in enumerate(clips) if ref and norm(ref) and source in sources]
         if rows:
             report += [f"{len(rows)} clips, reference = {title}"]
-            report += score_table([clips[i][1] for i in rows], {n: [h[i] for i in rows] for n, h in texts.items()})
+            report += table([clips[i][1] for i in rows], {n: [h[i] for i in rows] for n, h in texts.items()})
             report.append("")
     if not any(ref for _, ref, _ in clips):
         report += ["No clip has a reference, so there is no WER: compare by ear.", ""]
@@ -228,8 +239,8 @@ def run_recordings(systems, folder, refs_dir, header):
     names = list(texts)
 
     def disagreement(i):
-        return max((clip_wer(texts[names[0]][i], texts[n][i]) if norm_fair(texts[names[0]][i])
-                    else 100.0 * bool(norm_fair(texts[n][i]))) for n in names[1:])
+        return max(((clip_wer(texts[names[0]][i], texts[n][i], norm) if norm(texts[names[0]][i])
+                     else 100.0 * bool(norm(texts[n][i]))) for n in names[1:]), default=0.0)
 
     parts = [PAGE, f"<pre>{html.escape(chr(10).join(report))}</pre>"]
     for i in sorted(range(len(clips)), key=disagreement, reverse=True):
@@ -238,10 +249,10 @@ def run_recordings(systems, folder, refs_dir, header):
         parts.append(f"<section><h2>{html.escape(os.path.basename(path))}</h2>"
                      f"<audio controls preload=none src=\"{html.escape(src)}\"></audio><dl>")
         rows = ([(f"Really said ({source})", ref)] if ref else [])
-        rows += [(n + (f", WER {clip_wer(ref, texts[n][i]):.0f}%" if ref else ""), texts[n][i]) for n in names]
+        rows += [(n + (f", WER {clip_wer(ref, texts[n][i], norm):.0f}%" if ref else ""), texts[n][i]) for n in names]
         parts += [f"<dt>{html.escape(k)}</dt><dd>{html.escape(v) or '<i>(empty)</i>'}</dd>" for k, v in rows]
         parts.append("</dl></section>")
-    out = os.path.join(folder, "stt_compare.html")
+    out = os.path.join(folder, file_name)
     with open(out, "w", encoding="utf-8") as f:
         f.write("\n".join(parts))
     print("\n".join(report) + f"\nSaved to {out} (private: open it in a browser, never commit it)")

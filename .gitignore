@@ -1,5 +1,6 @@
 .venv/
 .venv-tts/
+.venv-stt2/
 __pycache__/
 *.pyc
 
@@ -26,5 +27,6 @@ cloudflared
 *.webm
 *.m4a
 
-# compare_tinyasr.py: testers' words
-stt_compare.html
+# compare_tinyasr.py, compare_stt_ru.py: testers' words
+stt_compare*.html
+test_set/
