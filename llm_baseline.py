@@ -80,7 +80,8 @@ def chat(base: str, model: str, messages: list, max_tokens: int, think: bool = F
     return answer, data
 
 
-def chat_stream(base: str, model: str, messages: list, max_tokens: int, think: bool = False):
+def chat_stream(base: str, model: str, messages: list, max_tokens: int, think: bool = False,
+                timeout: float = 300):
     """Like chat(), but yields the answer piece by piece while the LLM is still writing.
 
     Lets the voice agent start speaking the first sentence before the rest exists.
@@ -89,7 +90,7 @@ def chat_stream(base: str, model: str, messages: list, max_tokens: int, think: b
             "stream": True}
     if not think:
         body["enable_thinking"] = False
-    with requests.post(f"{base}/chat/completions", json=body, stream=True, timeout=300) as r:
+    with requests.post(f"{base}/chat/completions", json=body, stream=True, timeout=timeout) as r:
         r.raise_for_status()
         for line in r.iter_lines():
             if not line.startswith(b"data:"):
@@ -98,11 +99,58 @@ def chat_stream(base: str, model: str, messages: list, max_tokens: int, think: b
             if payload == b"[DONE]":
                 break
             try:
-                delta = json.loads(payload)["choices"][0].get("delta", {}).get("content")
-            except (ValueError, KeyError, IndexError):
+                event = json.loads(payload)
+                if event.get("error"):  # the server gave up after it had started to answer
+                    raise requests.RequestException(f"{model}: {event['error']}")
+                delta = event["choices"][0].get("delta", {}).get("content")
+            except (ValueError, KeyError, IndexError, AttributeError):
                 continue
             if delta:
                 yield delta
+
+
+class LLM:
+    """A main model and an optional fallback on the same kronk server.
+
+    If the main model fails before it has said anything, the same question goes to the fallback. On
+    kronk both don't fit on the GPU, so the first fallback answer waits until the fallback is loaded.
+    To avoid swapping models on every question, it then stays in use for RETRY_AFTER seconds.
+    If the whole kronk server is down, both fail.
+    """
+    RETRY_AFTER = 600
+    LOAD_TIMEOUT = 300   # the first answer includes loading the model
+    READY_TIMEOUT = 30   # a loaded model that is silent this long has failed
+
+    def __init__(self, base: str, main: str, fallback: str = None):
+        self.base, self.main = base, main
+        self.fallback = fallback if fallback != main else None
+        self.used = main       # which model gave the last answer
+        self.loaded = None     # the model that answered last, so it is in the GPU memory
+        self.main_failed = None
+
+    def stream(self, messages: list, max_tokens: int):
+        order = [self.main] + ([self.fallback] if self.fallback else [])
+        if self.fallback and self.main_failed is not None \
+                and time.monotonic() - self.main_failed < self.RETRY_AFTER:
+            order.reverse()
+        for i, model in enumerate(order):
+            self.used, spoke = model, False
+            timeout = self.READY_TIMEOUT if self.loaded == model else self.LOAD_TIMEOUT
+            try:
+                for piece in chat_stream(self.base, model, messages, max_tokens, timeout=timeout):
+                    spoke, self.loaded = True, model
+                    yield piece
+                if model == self.main:
+                    self.main_failed = None
+                return
+            except requests.RequestException as e:
+                self.loaded = None
+                if model == self.main:
+                    self.main_failed = time.monotonic()
+                print(f"! LLM {model} failed: {e}", flush=True)
+                if spoke or i == len(order) - 1:  # half an answer was already spoken, or nobody is left
+                    raise
+                print(f"  Asking {order[i + 1]} instead", flush=True)
 
 
 def pick_model(base_url: str) -> str:

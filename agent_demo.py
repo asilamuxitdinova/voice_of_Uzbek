@@ -55,7 +55,7 @@ import soundfile as sf
 
 import backend_api
 from asr_baseline import AUDIO_EXTS, load_asr, load_audio, transcribe
-from llm_baseline import chat_stream
+from llm_baseline import LLM
 from review_pages import NAV, NAV_CSS, build_pages, voice_info
 from tts_baseline import UzbekTTS, voice_label
 from uz_text import numbers_to_words
@@ -169,8 +169,10 @@ def new_id() -> str:
 
 class Agent:
     def __init__(self, asr_model: str, llm: str, base_url: str, max_tokens: int, log_dir: str = None,
-                 tts_model: str = "mms", tts_speed: float = 1.0, indextts_url: str = "http://127.0.0.1:7861"):
+                 tts_model: str = "mms", tts_speed: float = 1.0, indextts_url: str = "http://127.0.0.1:7861",
+                 llm_fallback: str = None):
         self.asr_name, self.llm, self.base, self.max_tokens = asr_model, llm, base_url.rstrip("/"), max_tokens
+        self.chat = LLM(self.base, llm, llm_fallback)
         self.log_dir = log_dir
         self.log_lock = threading.Lock()
         if log_dir:
@@ -351,7 +353,7 @@ class Agent:
         if question.strip():
             past = self.history.setdefault(session, [])
             messages = [{"role": "system", "content": SYSTEM}] + past + [{"role": "user", "content": question}]
-            source = self.sentences(chat_stream(self.base, self.llm, messages, self.max_tokens))
+            source = self.sentences(self.chat.stream(messages, self.max_tokens))
         else:
             source = [NOT_HEARD]
         for attempt in (source, [NOT_HEARD]):  # second round only if the LLM said nothing usable
@@ -375,7 +377,7 @@ class Agent:
         timings.update(first_audio=round(first or 0.0, 2), llm=round(time.time() - t0 - tts_time, 2),
                        tts=round(tts_time, 2), total=round(time.time() - started, 2))
         self.log("log", {"id": turn_id, "tester": who, "session": session, "audio_file": audio_file,
-                         "question": question, "answer": reply, "timings": timings, **self.info(), "tts": voice})
+                         "question": question, "answer": reply, "timings": timings, **self.info(), "llm": self.chat.used, "tts": voice})
         yield {"type": "done", "id": turn_id, "question": question, "answer": reply, "timings": timings}
 
     @staticmethod
@@ -929,6 +931,8 @@ def main():
     p.add_argument("--asr-model", default=None,
                    help="ASR model or fine-tuned .ckpt (default: newest checkpoint, else base GigaAM)")
     p.add_argument("--llm", default=os.getenv("LLM_MODEL", "google/gemma-4-12b-it-qat-q4_0"))
+    p.add_argument("--llm-fallback", default=os.getenv("LLM_FALLBACK"),
+                   help="model on the same server that answers when --llm fails")
     p.add_argument("--no-llm", action="store_true",
                    help="only the STT and TTS test pages; kronk is not needed")
     p.add_argument("--tts-model", default=os.getenv("TTS_MODEL", "mms"),
@@ -958,10 +962,13 @@ def main():
             raise SystemExit(f"kronk is not answering at {args.base_url} ({e}).\nStart it first: kronk server start")
         if args.llm not in models:
             raise SystemExit(f"LLM {args.llm!r} is not on kronk. Choose with --llm:\n  " + "\n  ".join(models))
+        if args.llm_fallback and args.llm_fallback not in models:
+            print(f"! Fallback LLM {args.llm_fallback!r} is not on kronk: running without a fallback.", flush=True)
+            args.llm_fallback = None
 
     code = "" if args.no_code else (args.code or secrets.token_urlsafe(6))
     agent = Agent(asr_model, None if args.no_llm else args.llm, args.base_url, args.max_tokens, args.log_dir or None,
-                  args.tts_model, args.tts_speed, args.indextts_url)
+                  args.tts_model, args.tts_speed, args.indextts_url, args.llm_fallback)
     log_dir = agent.log_dir
     if agent.llm:
         print("Warming up the LLM (kronk loads it on first use) ...", flush=True)

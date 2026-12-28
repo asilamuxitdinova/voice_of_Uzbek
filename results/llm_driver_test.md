@@ -9,7 +9,7 @@ judge the Uzbek yourself. Times are from the computer named in the table, not fr
 | google/gemma-4-26B_q4_0-it | asila-System-Product-Name | 24/24 | 0 | 0.12 s | 0.20 s |
 | google/gemma-4-31B_q4_0-it | asila-System-Product-Name | 23/24 | 0 | 0.36 s | 0.66 s |
 | google/gemma-4-E4B_q4_0-it | asila-System-Product-Name | 20/24 | 0 | 0.10 s | 0.16 s |
-| unsloth/Qwen3.8-27B-UD-Q4_K_M | asila-System-Product-Name | 24/24 | 0 | 0.27 s | 0.41 s |
+| unsloth/Qwen3.8-27B-UD-Q4_K_M | asila-System-Product-Name | 23/24 | 0 | 0.27 s | 0.41 s |
 
 Marks: WRONG? = the expected fact is missing, INVENTED? = says something not in the facts,
 LOOP = repeats itself, LONG = over 50 words. A mark can be a false alarm: check it.
@@ -89,7 +89,7 @@ LOOP = repeats itself, LONG = over 50 words. A mark can be a false alarm: check 
 - **gemma-4-26B_q4_0-it**: Kechirasiz, mashinangiz 2012-yildan eski bo'lmasligi kerak. Afsuski, sizning mashinangiz bilan ish boshlay olmaymiz.
 - **gemma-4-31B_q4_0-it**: Afsuski, bo'lmaydi. Mashina ikki ming o'n ikki yildan eski bo'lmasligi kerak.
 - **gemma-4-E4B_q4_0-it**: Yo'q, mashina 2012-yildan eski bo'lmasligi kerak.
-- **Qwen3.8-27B-UD-Q4_K_M**: Ha, ishlashingiz mumkin, chunki mashina 2012-yildan eski emas.
+- **Qwen3.8-27B-UD-Q4_K_M** `INVENTED?`: Ha, ishlashingiz mumkin, chunki mashina 2012-yildan eski emas.
 
 ## 9. mashinam ikki ming o'n sakkizinchi yil bo'ladimi
 

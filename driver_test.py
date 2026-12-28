@@ -59,7 +59,7 @@ QUESTIONS = [
     ("kecha pul yechgandim haliyam tushmadi", [r"yigirma to'rt soat|operator"], [], []),
     ("ishga kirmoqchiman qanaqa hujjat kerak", [r"pasport", r"guvohnoma", r"texnik|texpasport"], [], []),
     ("arizam qachon ko'rib chiqiladi", [r"\bbir\b.*\bkun"], [], []),
-    ("mashinam ikki ming o'ninchi yilniki shu bilan ishlasam bo'ladimi", [NO], [], []),
+    ("mashinam ikki ming o'ninchi yilniki shu bilan ishlasam bo'ladimi", [NO], [r"^ha\b|ishlashingiz mumkin"], []),
     ("mashinam ikki ming o'n sakkizinchi yil bo'ladimi", [r"\bha\b|bo'ladi|mumkin|mos|to'g'ri kel"], [], []),
     ("bonus olish uchun nechta zakaz qilish kerak", [r"\byuz\b"], [], []),
     ("bu hafta sakson ta buyurtma qildim bonus beriladimi", [NO + r"|yigirma"], [], []),
